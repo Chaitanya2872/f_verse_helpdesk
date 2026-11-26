@@ -59,6 +59,12 @@ app:
   jwt:
     # Lifetime of tokens JwtService mints (RS256, signed with JWT_PRIVATE_KEY). 8 hours.
     expiration-ms: 28800000
+  # Mirrors identity-service's accounts (which hold the Fawnix roster) into helpdesk users and departments,
+  # and makes admins the only members, so they alone are offered as handlers and told about new tickets.
+  directory-sync:
+    enabled: ${HELPDESK_DIRECTORY_SYNC_ENABLED:false}
+    cron: ${HELPDESK_DIRECTORY_SYNC_CRON:0 30 2 * * *}
+    zone: ${HELPDESK_DIRECTORY_SYNC_ZONE:Asia/Kolkata}
   attachments:
     storage-dir: ${HELPDESK_ATTACHMENTS_DIR:./data/attachments}
   sla:

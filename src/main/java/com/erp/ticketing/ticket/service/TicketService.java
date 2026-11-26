@@ -56,6 +56,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -109,6 +110,9 @@ public class TicketService {
 
     @PersistenceContext
     private EntityManager entityManager;
+
+    @Value("${app.directory-sync.enabled:false}")
+    private boolean directorySyncEnabled;
 
     /** Optional so the service can still be built by hand in unit tests; events are simply dropped without it. */
     private ApplicationEventPublisher eventPublisher;
@@ -798,6 +802,10 @@ public class TicketService {
         User newlyAssigned = null;
         if (request.assigneeId() != null) {
             User assignee = userService.getRequiredUser(request.assigneeId());
+            // With the directory synced, only admins handle tickets.
+            if (directorySyncEnabled && assignee.getRoles().stream().noneMatch(r -> "ADMIN".equals(r.getName()))) {
+                throw new BadRequestException("Tickets can only be assigned to an admin");
+            }
             Long oldId = ticket.getAssignee() != null ? ticket.getAssignee().getId() : null;
             if (!Objects.equals(oldId, assignee.getId())) {
                 newlyAssigned = assignee;

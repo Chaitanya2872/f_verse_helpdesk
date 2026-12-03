@@ -51,11 +51,12 @@ public class AssetManagerClient {
     private final AssetManagerProperties properties;
 
     @Autowired
-    public AssetManagerClient(RestClient.Builder builder, AssetManagerProperties properties) {
+    public AssetManagerClient(AssetManagerProperties properties) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
         factory.setReadTimeout((int) properties.getReadTimeout().toMillis());
-        this.restClient = builder.baseUrl(properties.getBaseUrl()).requestFactory(factory).build();
+        // Built directly: the only RestClient.Builder bean here is the load-balanced one (see NotificationServiceClient).
+        this.restClient = RestClient.builder().baseUrl(properties.getBaseUrl()).requestFactory(factory).build();
         this.properties = properties;
     }
 

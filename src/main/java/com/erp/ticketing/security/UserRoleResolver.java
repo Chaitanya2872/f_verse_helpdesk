@@ -83,16 +83,92 @@ public class UserRoleResolver {
         return resolved;
     }
 
-    public List<SimpleGrantedAuthority> resolveAuthorities(Collection<String> helpdeskRoles) {
-        if (helpdeskRoles == null) {
-            return List.of();
+    /**
+     * The effective {@link HelpdeskPermission} keys for a request.
+     *
+     * <p>Identity tokens: the helpdesk keys in the token (identity has already expanded
+     * implications, so {@code feature.helpdesk.admin} arrives with every key), plus every key for
+     * a helpdesk ADMIN - which covers the platform administrative roles, whose grant may predate a
+     * key. Tokens without a permissions claim (integration tests) derive keys from their helpdesk
+     * role names via {@link #permissionsForRoles}.
+     */
+    public Set<String> resolvePermissions(Set<String> permissions, Set<String> helpdeskRoles) {
+        Set<String> resolved = new LinkedHashSet<>();
+        if (permissions == null) {
+            resolved.addAll(permissionsForRoles(helpdeskRoles));
+            return resolved;
         }
-        return helpdeskRoles.stream()
-                .map(UserRoleResolver::normalize)
-                .filter(KNOWN_ROLES::contains)
-                .distinct()
-                .map(r -> new SimpleGrantedAuthority("ROLE_" + r))
-                .toList();
+        permissions.stream().filter(HelpdeskPermission.ALL::contains).forEach(resolved::add);
+        if (helpdeskRoles != null && helpdeskRoles.contains("ADMIN")) {
+            resolved.addAll(HelpdeskPermission.ALL);
+        }
+        // Mirrors identity's implications, for a key granted directly to a user.
+        if (resolved.contains(HelpdeskPermission.TICKET_ASSIGN_DEPARTMENT)) {
+            resolved.add(HelpdeskPermission.TICKET_VIEW_DEPARTMENT);
+        }
+        return resolved;
+    }
+
+    /**
+     * Keys implied by helpdesk role names alone, for tokens that carry no permissions claim - which
+     * only exist where {@code app.jwt.local-tokens-enabled} is on (integration tests, local runs).
+     * Identity tokens never come through here: their access is exactly their keys.
+     * <ul>
+     *   <li>ADMIN - every key.</li>
+     *   <li>AGENT / MANAGER - a ticket worker: every ticket, assign, reassign and status, plus the
+     *       department-head pair, so tests written against the old staff roles keep exercising the
+     *       features they are about.</li>
+     *   <li>REQUESTER - raise tickets.</li>
+     * </ul>
+     */
+    public static Set<String> permissionsForRoles(Collection<String> helpdeskRoles) {
+        Set<String> resolved = new LinkedHashSet<>();
+        if (helpdeskRoles == null || helpdeskRoles.isEmpty()) {
+            return resolved;
+        }
+        Set<String> roles = new LinkedHashSet<>();
+        helpdeskRoles.forEach(r -> roles.add(normalize(r)));
+        if (roles.contains("ADMIN")) {
+            resolved.addAll(HelpdeskPermission.ALL);
+            return resolved;
+        }
+        if (roles.contains("AGENT") || roles.contains("MANAGER")) {
+            resolved.add(HelpdeskPermission.TICKET_VIEW_ALL);
+            resolved.add(HelpdeskPermission.TICKET_ASSIGN);
+            resolved.add(HelpdeskPermission.TICKET_REASSIGN);
+            resolved.add(HelpdeskPermission.TICKET_STATUS);
+            resolved.add(HelpdeskPermission.TICKET_VIEW_DEPARTMENT);
+            resolved.add(HelpdeskPermission.TICKET_ASSIGN_DEPARTMENT);
+            resolved.add(HelpdeskPermission.DASHBOARD_VIEW);
+        }
+        if (roles.stream().anyMatch(KNOWN_ROLES::contains)) {
+            resolved.add(HelpdeskPermission.TICKET_CREATE);
+        }
+        return resolved;
+    }
+
+    public List<SimpleGrantedAuthority> resolveAuthorities(Collection<String> helpdeskRoles) {
+        return resolveAuthorities(helpdeskRoles, Set.of());
+    }
+
+    /** {@code ROLE_<role>} for each helpdesk role and {@code PERM_<key>} for each effective permission. */
+    public List<SimpleGrantedAuthority> resolveAuthorities(Collection<String> helpdeskRoles, Collection<String> permissionKeys) {
+        List<SimpleGrantedAuthority> authorities = new java.util.ArrayList<>();
+        if (helpdeskRoles != null) {
+            helpdeskRoles.stream()
+                    .map(UserRoleResolver::normalize)
+                    .filter(KNOWN_ROLES::contains)
+                    .distinct()
+                    .map(r -> new SimpleGrantedAuthority("ROLE_" + r))
+                    .forEach(authorities::add);
+        }
+        if (permissionKeys != null) {
+            permissionKeys.stream()
+                    .distinct()
+                    .map(k -> new SimpleGrantedAuthority(HelpdeskPermission.authority(k)))
+                    .forEach(authorities::add);
+        }
+        return authorities;
     }
 
     private static String normalize(String role) {

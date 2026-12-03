@@ -355,6 +355,41 @@ public class ReportingService {
                 .toList();
     }
 
+    /** Guide section 14 aging bands, in whole days since creation. */
+    private static final int[][] AGING_BANDS = {{0, 1}, {2, 3}, {4, 7}, {8, 14}, {15, -1}};
+
+    /**
+     * GET /api/helpdesk/reports/aging - open tickets the caller can see, by age band. The optional filters narrow the
+     * backlog by department and type; there is no date filter, since aging is about what is open now.
+     */
+    @Transactional(readOnly = true)
+    public List<com.erp.ticketing.reporting.dto.TicketAgingResponse> aging(Long typeId, Long departmentId, Instant now) {
+        Specification<Ticket> open = buildCommonSpec(null, null, typeId, departmentId)
+                .and((root, query, cb) -> cb.not(root.get("status").in(TERMINAL_STATUSES)));
+        long[] counts = new long[AGING_BANDS.length];
+        for (Ticket ticket : scopedAll(open)) {
+            if (ticket.getCreatedAt() == null) {
+                continue;
+            }
+            long days = Math.max(0, java.time.Duration.between(ticket.getCreatedAt(), now).toDays());
+            for (int i = 0; i < AGING_BANDS.length; i++) {
+                int max = AGING_BANDS[i][1];
+                if (max < 0 || days <= max) {
+                    counts[i]++;
+                    break;
+                }
+            }
+        }
+        List<com.erp.ticketing.reporting.dto.TicketAgingResponse> result = new ArrayList<>();
+        for (int i = 0; i < AGING_BANDS.length; i++) {
+            int min = AGING_BANDS[i][0];
+            int max = AGING_BANDS[i][1];
+            result.add(new com.erp.ticketing.reporting.dto.TicketAgingResponse(
+                    max < 0 ? min + "+" : min + "-" + max, min, max < 0 ? null : max, counts[i]));
+        }
+        return result;
+    }
+
     @Transactional(readOnly = true)
     public List<TicketsByPriorityResponse> ticketsByPriority(String dateFrom, String dateTo, Long typeId, Long departmentId) {
         List<Ticket> tickets = scopedAll(buildCommonSpec(dateFrom, dateTo, typeId, departmentId));

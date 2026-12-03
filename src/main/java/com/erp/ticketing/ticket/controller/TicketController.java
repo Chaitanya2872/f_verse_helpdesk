@@ -84,11 +84,14 @@ public class TicketController {
                                               @RequestParam(required = false) String resolutionCode,
                                               @RequestParam(required = false) Boolean reopened,
                                               @RequestParam(required = false) String source,
+                                              // Department heads: only the tickets of the departments they head.
+                                              @RequestParam(required = false) Boolean myDepartment,
                                               @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable,
                                               @AuthenticationPrincipal ErpUserPrincipal principal) {
         return ticketService.list(status, priority, typeId, categoryId, assigneeId, requesterId, departmentId, openOnly,
                 unassigned, slaStatus, search, createdFrom, createdTo,
-                new TicketFilterExtras(externalRef, confidentiality, resolutionCode, reopened, source), pageable, principal);
+                new TicketFilterExtras(externalRef, confidentiality, resolutionCode, reopened, source),
+                myDepartment, pageable, principal);
     }
 
     /**

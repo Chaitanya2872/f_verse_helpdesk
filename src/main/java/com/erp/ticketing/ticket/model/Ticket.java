@@ -79,6 +79,19 @@ public class Ticket extends BaseEntity {
     @JoinColumn(name = "category_id")
     private Category category;
 
+    /** Optional: a child of {@link #category}. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "subcategory_id")
+    private Category subcategory;
+
+    /** The requester's preferred completion date. Informational: SLA due dates come from the SLA policy. */
+    @Column(name = "preferred_due_date")
+    private java.time.LocalDate preferredDueDate;
+
+    /** When the department's leads were told this ticket was still unassigned; at most once per ticket. */
+    @Column(name = "unassigned_alert_sent_at")
+    private Instant unassignedAlertSentAt;
+
     @Column(name = "title", nullable = false, length = 500)
     private String title;
 

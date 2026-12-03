@@ -14,6 +14,12 @@ import java.util.List;
 public record BulkActionRequest(
         List<Long> ticketIds,
         String action,
-        Object value
+        Object value,
+        /** Required by ASSIGN_AGENT / ASSIGN_DEPARTMENT for tickets that already have a handler or department. */
+        String reason
 ) {
+
+    public BulkActionRequest(List<Long> ticketIds, String action, Object value) {
+        this(ticketIds, action, value, null);
+    }
 }

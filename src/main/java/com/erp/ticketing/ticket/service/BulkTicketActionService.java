@@ -50,7 +50,8 @@ public class BulkTicketActionService {
         if (!VALID_ACTIONS.contains(action)) {
             throw new BadRequestException("Invalid action: " + request.action());
         }
-        TicketUpdateRequest template = buildUpdateRequest(action, request.value());
+        TicketUpdateRequest template = buildUpdateRequest(action, request.value(),
+                request.reason() == null || request.reason().isBlank() ? null : request.reason().trim());
 
         List<BulkActionResult> results = new ArrayList<>();
         for (Long ticketId : request.ticketIds()) {
@@ -65,12 +66,14 @@ public class BulkTicketActionService {
         return new BulkActionResponse(results);
     }
 
-    private TicketUpdateRequest buildUpdateRequest(String action, Object value) {
+    private TicketUpdateRequest buildUpdateRequest(String action, Object value, String reason) {
         return switch (action) {
             case "ASSIGN_AGENT" -> new TicketUpdateRequest(
-                    null, null, null, null, null, null, toLong(value, action), null, null, null);
+                    null, null, null, null, null, null, toLong(value, action), null, null, null,
+                    null, null, null, reason, null, null, null);
             case "ASSIGN_DEPARTMENT" -> new TicketUpdateRequest(
-                    null, null, null, null, null, null, null, toLong(value, action), null, null);
+                    null, null, null, null, null, null, null, toLong(value, action), null, null,
+                    null, null, null, reason, null, null, null);
             case "CHANGE_STATUS" -> new TicketUpdateRequest(
                     null, null, null, null, toRequiredString(value, action), null, null, null, null, null);
             case "CHANGE_PRIORITY" -> new TicketUpdateRequest(

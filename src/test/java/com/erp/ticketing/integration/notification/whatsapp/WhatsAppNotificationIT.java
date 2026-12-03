@@ -363,9 +363,11 @@ class WhatsAppNotificationIT {
         long ticketId = createTicket(user("req"));
 
         List<NotificationOutbox> rows = rows(ticketId);
+        // Subscriber mail, requester's confirmation mail, requester's WhatsApp.
         assertThat(rows).extracting(NotificationOutbox::getChannel)
-                .containsExactlyInAnyOrder(DeliveryChannel.EMAIL, DeliveryChannel.WHATSAPP);
-        NotificationOutbox email = rows.stream().filter(r -> r.getChannel() == DeliveryChannel.EMAIL).findFirst().orElseThrow();
+                .containsExactlyInAnyOrder(DeliveryChannel.EMAIL, DeliveryChannel.EMAIL, DeliveryChannel.WHATSAPP);
+        NotificationOutbox email = rows.stream().filter(r -> r.getChannel() == DeliveryChannel.EMAIL
+                && r.getEventType() == NotificationEventType.TICKET_CREATED).findFirst().orElseThrow();
         assertThat(email.getRecipientUserId()).isEqualTo(hrId);
         assertThat(email.getTemplateName()).isNull();
     }
@@ -550,7 +552,9 @@ class WhatsAppNotificationIT {
     }
 
     private void assign(String adminLogin, long ticketId, String handlerLogin) throws Exception {
-        update(adminLogin, ticketId, "{\"assigneeId\": " + me(handlerLogin, "AGENT") + "}").andExpect(status().isOk());
+        // A reason is required when the ticket already has a handler (guide section 8); harmless on a first assignment.
+        update(adminLogin, ticketId, "{\"assigneeId\": " + me(handlerLogin, "AGENT")
+                + ", \"reason\": \"test reassignment\"}").andExpect(status().isOk());
     }
 
     private long createTicket(String login) throws Exception {

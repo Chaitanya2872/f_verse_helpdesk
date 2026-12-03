@@ -52,13 +52,14 @@ public class IdentityPhoneDirectory {
     private final ObjectMapper mapper;
 
     @Autowired
-    public IdentityPhoneDirectory(RestClient.Builder builder, WhatsAppProperties properties, ObjectMapper mapper) {
+    public IdentityPhoneDirectory(WhatsAppProperties properties, ObjectMapper mapper) {
         WhatsAppProperties.Identity identity = properties.getIdentity();
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) identity.getConnectTimeout().toMillis());
         factory.setReadTimeout((int) identity.getReadTimeout().toMillis());
         String baseUrl = identity.getBaseUrl() == null ? "" : identity.getBaseUrl().trim();
-        this.restClient = builder.clone().baseUrl(baseUrl).requestFactory(factory).build();
+        // Built directly: the only RestClient.Builder bean here is the load-balanced one (see NotificationServiceClient).
+        this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
         this.settings = identity;
         this.mapper = mapper;
     }
@@ -70,12 +71,25 @@ public class IdentityPhoneDirectory {
         this.mapper = mapper;
     }
 
+    /** The person's profile fields the helpdesk reads: phone and identity department. */
+    public record ProfileLookup(Status status, String phone, String department, Integer httpStatus) {
+    }
+
     public Lookup lookup(String erpUserId) {
+        ProfileLookup profile = profile(erpUserId);
+        return new Lookup(profile.status(), profile.phone(), profile.httpStatus());
+    }
+
+    /**
+     * Same call as {@link #lookup}, also returning the person's department (identity's
+     * users.department, from Fawnix). Used for department heads' ticket visibility.
+     */
+    public ProfileLookup profile(String erpUserId) {
         if (isBlank(settings.getBaseUrl()) || isBlank(settings.getInternalSecret())) {
-            return new Lookup(Status.MISCONFIGURED, null, null);
+            return new ProfileLookup(Status.MISCONFIGURED, null, null, null);
         }
         if (isBlank(erpUserId)) {
-            return new Lookup(Status.NOT_FOUND, null, null);
+            return new ProfileLookup(Status.NOT_FOUND, null, null, null);
         }
         RawResponse response;
         try {
@@ -86,29 +100,67 @@ public class IdentityPhoneDirectory {
                     .exchange((req, res) -> new RawResponse(res.getStatusCode().value(),
                             new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8)));
         } catch (RestClientException ex) {
-            log.warn("Identity-service unreachable for phone lookup", kv("error", ex.getClass().getSimpleName()));
-            return new Lookup(Status.UNAVAILABLE, null, null);
+            log.warn("Identity-service unreachable for profile lookup", kv("error", ex.getClass().getSimpleName()));
+            return new ProfileLookup(Status.UNAVAILABLE, null, null, null);
         }
 
         int status = response.status();
         if (status >= 200 && status < 300) {
             JsonNode body = parse(response.body());
             String phone = body == null ? null : body.path("phoneNumber").asText(null);
-            return new Lookup(Status.FOUND, isBlank(phone) ? null : phone, status);
+            String department = body == null ? null : body.path("department").asText(null);
+            return new ProfileLookup(Status.FOUND, isBlank(phone) ? null : phone,
+                    isBlank(department) ? null : department.trim(), status);
         }
         if (status == 401 || status == 403) {
             log.error("Identity-service rejected the internal-service secret - check IDENTITY_SERVICE_INTERNAL_SECRET",
                     kv("status", status));
-            return new Lookup(Status.MISCONFIGURED, null, status);
+            return new ProfileLookup(Status.MISCONFIGURED, null, null, status);
         }
         if (status == 404) {
-            return new Lookup(Status.NOT_FOUND, null, status);
+            return new ProfileLookup(Status.NOT_FOUND, null, null, status);
         }
         if (status == 408 || status == 429 || status >= 500) {
-            return new Lookup(Status.UNAVAILABLE, null, status);
+            return new ProfileLookup(Status.UNAVAILABLE, null, null, status);
         }
         // identity answers an unknown id with 404, but some of its handlers use 400 for "not found"-like cases.
-        return new Lookup(Status.NOT_FOUND, null, status);
+        return new ProfileLookup(Status.NOT_FOUND, null, null, status);
+    }
+
+    /**
+     * Distinct department names of active identity users ({@code GET /internal/users/departments}),
+     * for linking helpdesk departments in Ticket Settings. Empty when identity is unreachable.
+     */
+    public java.util.List<String> identityDepartments() {
+        if (isBlank(settings.getBaseUrl()) || isBlank(settings.getInternalSecret())) {
+            return java.util.List.of();
+        }
+        try {
+            RawResponse response = restClient.get()
+                    .uri("/internal/users/departments")
+                    .header(SECRET_HEADER, settings.getInternalSecret())
+                    .accept(MediaType.APPLICATION_JSON)
+                    .exchange((req, res) -> new RawResponse(res.getStatusCode().value(),
+                            new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8)));
+            if (response.status() < 200 || response.status() >= 300) {
+                log.warn("Identity-service refused the department list", kv("status", response.status()));
+                return java.util.List.of();
+            }
+            JsonNode body = parse(response.body());
+            java.util.List<String> names = new java.util.ArrayList<>();
+            if (body != null && body.isArray()) {
+                body.forEach(n -> {
+                    String name = n.asText(null);
+                    if (!isBlank(name)) {
+                        names.add(name.trim());
+                    }
+                });
+            }
+            return names;
+        } catch (RestClientException ex) {
+            log.warn("Identity-service unreachable for department list", kv("error", ex.getClass().getSimpleName()));
+            return java.util.List.of();
+        }
     }
 
     private JsonNode parse(String body) {

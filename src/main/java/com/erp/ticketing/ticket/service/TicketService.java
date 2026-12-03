@@ -1,9 +1,13 @@
 package com.erp.ticketing.ticket.service;
 
 import com.erp.ticketing.approval.service.ApprovalService;
+import com.erp.ticketing.assignment.AutoAssignmentService;
 import com.erp.ticketing.automation.model.AutomationRule;
 import com.erp.ticketing.automation.service.AutomationService;
+import com.erp.ticketing.catalog.service.CatalogService;
 import com.erp.ticketing.common.BadRequestException;
+import com.erp.ticketing.common.ForbiddenException;
+import com.erp.ticketing.security.HelpdeskPermission;
 import com.erp.ticketing.form.model.FormVersion;
 import com.erp.ticketing.form.service.FormService;
 import com.erp.ticketing.common.ConflictException;
@@ -114,6 +118,25 @@ public class TicketService {
     @Value("${app.directory-sync.enabled:false}")
     private boolean directorySyncEnabled;
 
+    /**
+     * Set by Spring. Optional so the service can still be built by hand in unit tests; without it a chosen
+     * department is not checked against the types it offers (category rules still apply).
+     */
+    private CatalogService catalogService;
+
+    @Autowired(required = false)
+    public void setCatalogService(CatalogService catalogService) {
+        this.catalogService = catalogService;
+    }
+
+    /** Set by Spring; optional for hand-built unit tests, which then never auto-assign. */
+    private AutoAssignmentService autoAssignmentService;
+
+    @Autowired(required = false)
+    public void setAutoAssignmentService(AutoAssignmentService autoAssignmentService) {
+        this.autoAssignmentService = autoAssignmentService;
+    }
+
     /** Optional so the service can still be built by hand in unit tests; events are simply dropped without it. */
     private ApplicationEventPublisher eventPublisher;
 
@@ -187,6 +210,21 @@ public class TicketService {
             category = categoryRepository.findById(request.categoryId())
                     .orElseThrow(() -> new NotFoundException("Category not found: " + request.categoryId()));
         }
+        Category subcategory = null;
+        if (request.subcategoryId() != null) {
+            subcategory = categoryRepository.findById(request.subcategoryId())
+                    .orElseThrow(() -> new NotFoundException("Subcategory not found: " + request.subcategoryId()));
+        }
+        Department chosenDepartment = null;
+        if (request.departmentId() != null) {
+            chosenDepartment = departmentRepository.findById(request.departmentId())
+                    .orElseThrow(() -> new NotFoundException("Department not found: " + request.departmentId()));
+        }
+        if (catalogService != null) {
+            catalogService.validateSelection(chosenDepartment, type, category, subcategory);
+        } else {
+            CatalogService.validateCategory(type, category, subcategory);
+        }
 
         User requesterUser = requester;
         if (request.requesterId() != null && !request.requesterId().equals(requester.getId())) {
@@ -200,6 +238,14 @@ public class TicketService {
         Ticket ticket = new Ticket();
         ticket.setType(type);
         ticket.setCategory(category);
+        ticket.setSubcategory(subcategory);
+        ticket.setDepartment(chosenDepartment);
+        if (request.preferredDueDate() != null) {
+            if (request.preferredDueDate().isBefore(java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(1))) {
+                throw new BadRequestException("The preferred due date cannot be in the past");
+            }
+            ticket.setPreferredDueDate(request.preferredDueDate());
+        }
         ticket.setTitle(request.title());
         ticket.setDescription(request.description());
         Level impact = parseLevel(request.impact(), "impact");
@@ -228,10 +274,17 @@ public class TicketService {
         ticket.setCustomFields(customFields);
         ticket.setFormVersionId(form != null ? form.getId() : null);
 
-        // Routing: TicketCreateRequest has no department/assignee fields, so both
-        // are always unset at this point - only overwrite with a matched rule's
-        // (possibly partial) result.
+        // Routing fills in what the request left open: the department when none was chosen, and an assignee.
         applyRouting(ticket, type, category);
+        String assignmentReason = "Initial routing";
+        if (ticket.getAssignee() == null && autoAssignmentService != null) {
+            Optional<User> auto = autoAssignmentService.pick(ticket.getDepartment());
+            if (auto.isPresent()) {
+                ticket.setAssignee(auto.get());
+                assignmentReason = "Auto-assigned (" + ticket.getDepartment().getAssignmentMode().name()
+                        .toLowerCase(java.util.Locale.ROOT).replace('_', ' ') + ")";
+            }
+        }
 
         // The number carries the department's code, so it can only be issued once routing has picked one.
         ticket.setTicketNumber(generateTicketNumber(ticket.getDepartment()));
@@ -241,7 +294,7 @@ public class TicketService {
 
         ticket = ticketRepository.save(ticket);
         activityLogService.logCreated(ticket, requester);
-        recordAssignment(ticket, requester, null, null, "Initial routing");
+        recordAssignment(ticket, requester, null, null, assignmentReason);
 
         log.info("Ticket created", kv("ticketNumber", ticket.getTicketNumber()), kv("requesterId", requester.getId()),
                 kv("typeId", type.getId()), kv("priority", ticket.getPriority()));
@@ -256,10 +309,14 @@ public class TicketService {
     private void applyRouting(Ticket ticket, TicketType type, Category category) {
         Optional<RoutingResolution> routing = routingRuleService.resolveRouting(type, category, ticket.getPriority());
         routing.ifPresent(resolution -> {
-            if (ticket.getDepartment() == null && resolution.departmentId() != null) {
+            boolean departmentChosen = ticket.getDepartment() != null;
+            if (!departmentChosen && resolution.departmentId() != null) {
                 departmentRepository.findById(resolution.departmentId()).ifPresent(ticket::setDepartment);
             }
-            if (ticket.getAssignee() == null && resolution.assigneeId() != null) {
+            // A rule written for another department must not hand the chosen department's ticket to its people.
+            boolean ruleFitsDepartment = !departmentChosen || resolution.departmentId() == null
+                    || Objects.equals(resolution.departmentId(), ticket.getDepartment().getId());
+            if (ticket.getAssignee() == null && resolution.assigneeId() != null && ruleFitsDepartment) {
                 ticket.setAssignee(userService.getRequiredUser(resolution.assigneeId()));
             }
         });
@@ -358,9 +415,29 @@ public class TicketService {
                                               Boolean unassigned, String slaStatus, String search, String createdFrom,
                                               String createdTo, TicketFilterExtras extras, Pageable pageable,
                                               ErpUserPrincipal principal) {
+        return list(status, priority, typeId, categoryId, assigneeId, requesterId, departmentId, openOnly, unassigned,
+                slaStatus, search, createdFrom, createdTo, extras, null, pageable, principal);
+    }
+
+    /**
+     * @param myDepartment true limits the list to the departments the caller heads (department heads'
+     *                     "My department" tab); for anyone else it yields an empty list.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<TicketResponse> list(String status, String priority, Long typeId, Long categoryId,
+                                              Long assigneeId, Long requesterId, Long departmentId, Boolean openOnly,
+                                              Boolean unassigned, String slaStatus, String search, String createdFrom,
+                                              String createdTo, TicketFilterExtras extras, Boolean myDepartment,
+                                              Pageable pageable, ErpUserPrincipal principal) {
         User currentUser = userService.getOrCreateCurrentUser(principal);
 
         Specification<Ticket> spec = Specification.where(null);
+        if (Boolean.TRUE.equals(myDepartment)) {
+            Set<Long> headed = accessService.headedDepartmentIds(principal, currentUser);
+            spec = spec.and((root, query, cb) -> headed.isEmpty()
+                    ? cb.disjunction()
+                    : root.get("department").get("id").in(headed));
+        }
 
         // status: comma-separated list, e.g. "NEW,IN_PROGRESS" - a bare single
         // value like "NEW" parses to a one-element list, preserving today's
@@ -541,18 +618,13 @@ public class TicketService {
     }
 
     /**
-     * GET /api/helpdesk/tickets/summary - role-aware header counts for the redesigned
-     * Tickets list page. Scoping mirrors ReportingService.dashboardSummary's
-     * MANAGER/AGENT variants exactly (department-membership lookup via
-     * departmentMemberRepository, org-wide fallback when a manager belongs to
-     * no department). Implemented here rather than delegated to ReportingService to
+     * GET /api/helpdesk/tickets/summary - header counts for the Tickets page's KPI cards, over the
+     * tickets the caller can see. Implemented here rather than delegated to ReportingService to
      * avoid a circular dependency, since ReportingService already depends on
      * TicketService (for computeSlaStatus reuse in the CSV export).
      */
     @Transactional(readOnly = true)
     public TicketSummaryResponse summary(ErpUserPrincipal principal) {
-        User currentUser = userService.getOrCreateCurrentUser(principal);
-        String role = resolveRole(principal);
 
         Specification<Ticket> notTerminal = (root, query, cb) -> cb.not(root.get("status").in(TERMINAL_STATUSES));
         // Same persisted-flag predicates as buildSlaStatusSpec's BREACHED/AT_RISK
@@ -564,76 +636,24 @@ public class TicketService {
         Specification<Ticket> unassignedSpec = (root, query, cb) -> cb.isNull(root.get("assignee"));
         Specification<Ticket> inProgressSpec = (root, query, cb) -> cb.equal(root.get("status"), TicketStatus.IN_PROGRESS);
         Specification<Ticket> onHoldSpec = (root, query, cb) ->
-                root.get("status").in(Set.of(TicketStatus.WAITING_CUSTOMER, TicketStatus.WAITING_VENDOR));
+                root.get("status").in(Set.of(TicketStatus.WAITING_CUSTOMER, TicketStatus.WAITING_VENDOR,
+                        TicketStatus.WAITING_INTERNAL));
         Specification<Ticket> resolvedSpec = (root, query, cb) -> cb.equal(root.get("status"), TicketStatus.RESOLVED);
 
-        return switch (role) {
-            case "ADMIN" -> {
-                Specification<Ticket> scope = Specification.where(null);
-                yield new TicketSummaryResponse(
-                        countVisible(scope),
-                        countVisible(notTerminal),
-                        countVisible(slaAtRisk),
-                        countVisible(unassignedSpec),
-                        countVisible(inProgressSpec),
-                        countVisible(onHoldSpec),
-                        countVisible(resolvedSpec),
-                        weekOverWeekTrendPercent(scope, "createdAt"),
-                        weekOverWeekTrendPercent(scope, "resolvedAt"));
-            }
-            case "MANAGER" -> {
-                List<Long> departmentIds = resolveDepartmentIds(currentUser.getId());
-                Specification<Ticket> scope = departmentIds.isEmpty()
-                        ? Specification.where(null)
-                        : (root, query, cb) -> root.get("department").get("id").in(departmentIds);
-                yield new TicketSummaryResponse(
-                        countVisible(scope),
-                        countVisible(scope.and(notTerminal)),
-                        countVisible(scope.and(slaAtRisk)),
-                        countVisible(scope.and(unassignedSpec)),
-                        countVisible(scope.and(inProgressSpec)),
-                        countVisible(scope.and(onHoldSpec)),
-                        countVisible(scope.and(resolvedSpec)),
-                        weekOverWeekTrendPercent(scope, "createdAt"),
-                        weekOverWeekTrendPercent(scope, "resolvedAt"));
-            }
-            case "AGENT" -> {
-                Long userId = currentUser.getId();
-                Specification<Ticket> byAssignee = (root, query, cb) -> cb.equal(root.get("assignee").get("id"), userId);
-                // totalTickets and unassignedTickets are org-wide for agents (per
-                // spec: an individual agent's personal queue has no meaningful
-                // "unassigned" subset scoped to them) - only openTickets/
-                // slaAtRiskTickets are scoped to the agent's own assignments.
-                // inProgressTickets/onHoldTickets/resolvedTickets and
-                // resolvedTicketsTrendPercent mirror the openTickets/slaAtRisk
-                // by-assignee scoping; totalTicketsTrendPercent mirrors totalTickets'
-                // org-wide scoping.
-                yield new TicketSummaryResponse(
-                        countVisible(Specification.where(null)),
-                        countVisible(byAssignee.and(notTerminal)),
-                        countVisible(byAssignee.and(slaAtRisk)),
-                        countVisible(unassignedSpec),
-                        countVisible(byAssignee.and(inProgressSpec)),
-                        countVisible(byAssignee.and(onHoldSpec)),
-                        countVisible(byAssignee.and(resolvedSpec)),
-                        weekOverWeekTrendPercent(Specification.where(null), "createdAt"),
-                        weekOverWeekTrendPercent(byAssignee, "resolvedAt"));
-            }
-            default -> {
-                Long userId = currentUser.getId();
-                Specification<Ticket> byRequester = (root, query, cb) -> cb.equal(root.get("requester").get("id"), userId);
-                yield new TicketSummaryResponse(
-                        countVisible(byRequester),
-                        countVisible(byRequester.and(notTerminal)),
-                        countVisible(byRequester.and(slaAtRisk)),
-                        countVisible(byRequester.and(unassignedSpec)),
-                        countVisible(byRequester.and(inProgressSpec)),
-                        countVisible(byRequester.and(onHoldSpec)),
-                        countVisible(byRequester.and(resolvedSpec)),
-                        weekOverWeekTrendPercent(byRequester, "createdAt"),
-                        weekOverWeekTrendPercent(byRequester, "resolvedAt"));
-            }
-        };
+        // Every count covers exactly the tickets the caller can see (countVisible applies
+        // TicketAccessService): their own raised and assigned tickets, plus their department's for a
+        // department head, plus every ticket with view.all.
+        Specification<Ticket> scope = Specification.where(null);
+        return new TicketSummaryResponse(
+                countVisible(scope),
+                countVisible(notTerminal),
+                countVisible(slaAtRisk),
+                countVisible(unassignedSpec),
+                countVisible(inProgressSpec),
+                countVisible(onHoldSpec),
+                countVisible(resolvedSpec),
+                weekOverWeekTrendPercent(scope, "createdAt"),
+                weekOverWeekTrendPercent(scope, "resolvedAt"));
     }
 
     /**
@@ -662,35 +682,9 @@ public class TicketService {
         return Math.round(percent * 10.0) / 10.0;
     }
 
-    /**
-     * ADMIN > MANAGER > AGENT > REQUESTER role precedence, mirroring
-     * ReportingService.resolveVariant exactly (duplicated locally for the same
-     * reason as parseInstant/resolveDepartmentIds below).
-     */
+    /** Counts only the tickets the current caller can see. */
     private long countVisible(Specification<Ticket> spec) {
         return ticketRepository.count(Specification.where(spec).and(accessService.currentVisibility()));
-    }
-
-    private String resolveRole(ErpUserPrincipal principal) {
-        Set<String> roles = principal.roles();
-        if (roles.stream().anyMatch(r -> r.equalsIgnoreCase("ADMIN"))) {
-            return "ADMIN";
-        }
-        if (roles.stream().anyMatch(r -> r.equalsIgnoreCase("MANAGER"))) {
-            return "MANAGER";
-        }
-        if (roles.stream().anyMatch(r -> r.equalsIgnoreCase("AGENT"))) {
-            return "AGENT";
-        }
-        return "REQUESTER";
-    }
-
-    /** Mirrors ReportingService.resolveDepartmentIds exactly - duplicated locally to avoid a circular service dependency (see summary() above). */
-    private List<Long> resolveDepartmentIds(Long userId) {
-        return departmentMemberRepository.findByUser_Id(userId).stream()
-                .map(dm -> dm.getDepartment().getId())
-                .distinct()
-                .toList();
     }
 
     @Transactional
@@ -704,19 +698,33 @@ public class TicketService {
             throw new ConflictException("Ticket " + ticket.getTicketNumber()
                     + " was changed by someone else - reload and retry");
         }
-        if (isRequesterOnly(principal)) {
-            guardRequesterUpdate(ticket, request);
-        }
+        authorizeUpdate(ticket, request, principal, currentUser);
         Department previousDepartment = ticket.getDepartment();
         User previousAssignee = ticket.getAssignee();
+        // Guide section 8: taking a ticket from one handler or department to another needs a reason, kept in the
+        // assignment history. A first assignment (from the unassigned queue) needs none. Checked before anything is
+        // changed, so a refused request leaves the ticket untouched.
+        boolean reassigning = (request.assigneeId() != null && previousAssignee != null
+                && !Objects.equals(previousAssignee.getId(), request.assigneeId()))
+                || (request.departmentId() != null && previousDepartment != null
+                && !Objects.equals(previousDepartment.getId(), request.departmentId()));
+        if (reassigning && isBlank(request.reason())) {
+            throw new BadRequestException("A reason is required to reassign a ticket");
+        }
 
         if (request.categoryId() != null) {
             Category category = categoryRepository.findById(request.categoryId())
                     .orElseThrow(() -> new NotFoundException("Category not found: " + request.categoryId()));
             Long oldId = ticket.getCategory() != null ? ticket.getCategory().getId() : null;
             if (!Objects.equals(oldId, category.getId())) {
+                CatalogService.validateCategory(ticket.getType(), category, null);
                 logChange(ticket, currentUser, "categoryId", oldId, category.getId());
                 ticket.setCategory(category);
+                if (ticket.getSubcategory() != null) {
+                    // The old subcategory belonged to the old category.
+                    logChange(ticket, currentUser, "subcategoryId", ticket.getSubcategory().getId(), null);
+                    ticket.setSubcategory(null);
+                }
             }
         }
 
@@ -875,22 +883,69 @@ public class TicketService {
         return toResponse(ticket);
     }
 
-    /** Requesters may edit wording, supply information and cancel/confirm - never triage or ownership fields. */
-    private void guardRequesterUpdate(Ticket ticket, TicketUpdateRequest request) {
-        if (request.priority() != null || request.assigneeId() != null || request.departmentId() != null
-                || request.subStatus() != null || request.confidentiality() != null
-                || request.resolutionCode() != null || request.resolutionSummary() != null
-                || request.impact() != null || request.urgency() != null || request.categoryId() != null) {
-            throw new BadRequestException("Requesters cannot change classification, priority or ownership");
+    /**
+     * Who may change what, by permission key (identity-service V52). The caller can already see the ticket.
+     * <ul>
+     *   <li>Assign an unassigned ticket: {@code ticket.assign}, or a department head with
+     *       {@code ticket.assign.department} for their department's tickets.</li>
+     *   <li>Move it from one person to another: {@code ticket.reassign}, or that department head.</li>
+     *   <li>Move it to another department: {@code ticket.assign}.</li>
+     *   <li>Priority, category, sub-status, impact, urgency, confidentiality: {@code ticket.assign} or that
+     *       department head.</li>
+     *   <li>Status and resolution: the assignee, or {@code ticket.status}. The requester may still cancel
+     *       their own ticket, confirm or reopen it after resolution, and answer a request for information.</li>
+     *   <li>Wording (title, description, tags, custom fields): the requester, the assignee, or a triager.</li>
+     * </ul>
+     * Checked before anything changes, so a refused request leaves the ticket untouched.
+     */
+    private void authorizeUpdate(Ticket ticket, TicketUpdateRequest request, ErpUserPrincipal principal, User user) {
+        boolean assignee = accessService.isAssignee(ticket, user);
+        boolean requester = accessService.isRequesterOrCreator(ticket, user);
+        boolean departmentHead = principal.has(HelpdeskPermission.TICKET_ASSIGN_DEPARTMENT)
+                && accessService.inHeadedDepartment(ticket, principal, user);
+        boolean canAssign = principal.has(HelpdeskPermission.TICKET_ASSIGN) || departmentHead;
+        boolean canReassign = principal.has(HelpdeskPermission.TICKET_REASSIGN) || departmentHead;
+        boolean canTriage = canAssign;
+        boolean canWorkStatus = assignee || principal.has(HelpdeskPermission.TICKET_STATUS);
+
+        if (request.assigneeId() != null) {
+            Long current = ticket.getAssignee() != null ? ticket.getAssignee().getId() : null;
+            if (!Objects.equals(current, request.assigneeId())) {
+                if (current == null ? !canAssign : !canReassign) {
+                    throw new ForbiddenException(current == null
+                            ? "You do not have permission to assign this ticket"
+                            : "You do not have permission to reassign this ticket");
+                }
+            }
         }
-        if (request.status() != null) {
+        if (request.departmentId() != null && ticket.getDepartment() != null
+                && !Objects.equals(ticket.getDepartment().getId(), request.departmentId())
+                && !principal.has(HelpdeskPermission.TICKET_ASSIGN)) {
+            throw new ForbiddenException("You do not have permission to move this ticket to another department");
+        }
+        if ((request.priority() != null || request.categoryId() != null || request.subStatus() != null
+                || request.confidentiality() != null || request.impact() != null || request.urgency() != null)
+                && !canTriage) {
+            throw new ForbiddenException("You do not have permission to change this ticket's classification or priority");
+        }
+        if ((request.resolutionCode() != null || request.resolutionSummary() != null) && !canWorkStatus) {
+            throw new ForbiddenException("Only the assignee can record how this ticket was resolved");
+        }
+        if ((request.title() != null || request.description() != null || request.tags() != null
+                || request.customFields() != null) && !(requester || assignee || canTriage)) {
+            throw new ForbiddenException("You do not have permission to edit this ticket");
+        }
+        if (request.status() != null && !canWorkStatus) {
             TicketStatus target = parseStatus(request.status());
-            boolean cancelOwn = target == TicketStatus.CANCELLED;
-            boolean afterResolution = ticket.getStatus() == TicketStatus.RESOLVED
-                    && (target == TicketStatus.CLOSED || target == TicketStatus.REOPENED);
-            boolean supplyInfo = ticket.getStatus() == TicketStatus.WAITING_CUSTOMER && target == TicketStatus.IN_PROGRESS;
-            if (!(cancelOwn || afterResolution || supplyInfo)) {
-                throw new BadRequestException("Requesters cannot move a ticket to " + target);
+            if (target != ticket.getStatus()) {
+                boolean cancelOwn = requester && target == TicketStatus.CANCELLED;
+                boolean afterResolution = requester && ticket.getStatus() == TicketStatus.RESOLVED
+                        && (target == TicketStatus.CLOSED || target == TicketStatus.REOPENED);
+                boolean supplyInfo = requester && ticket.getStatus() == TicketStatus.WAITING_CUSTOMER
+                        && target == TicketStatus.IN_PROGRESS;
+                if (!(cancelOwn || afterResolution || supplyInfo)) {
+                    throw new ForbiddenException("Only the assignee can move this ticket to " + target);
+                }
             }
         }
     }
@@ -921,10 +976,6 @@ public class TicketService {
     private void assertVisible(Ticket ticket, ErpUserPrincipal principal, User currentUser) {
         // 404 rather than 403 so a guessed ID reveals nothing about tickets the caller cannot see.
         accessService.assertVisible(ticket, principal, currentUser);
-    }
-
-    private boolean isRequesterOnly(ErpUserPrincipal principal) {
-        return accessService.isRequesterOnly(principal);
     }
 
     private Level parseLevel(String value, String field) {
@@ -1032,7 +1083,10 @@ public class TicketService {
                 ticket.getReopenCount(),
                 ticket.getImpact() != null ? ticket.getImpact().name() : null,
                 ticket.getUrgency() != null ? ticket.getUrgency().name() : null,
-                ticket.getExternalRef());
+                ticket.getExternalRef(),
+                ticket.getSubcategory() != null ? ticket.getSubcategory().getId() : null,
+                ticket.getSubcategory() != null ? ticket.getSubcategory().getName() : null,
+                ticket.getPreferredDueDate());
     }
 
     /**

@@ -42,6 +42,10 @@ public class NotificationService {
     @Value("${app.notifications.email-enabled:false}")
     private boolean emailEnabled;
 
+    /** Off: no in-app (bell) rows are written. Initialised to true so instances built without Spring keep them. */
+    @Value("${app.notifications.in-app-enabled:true}")
+    private boolean inAppEnabled = true;
+
     public NotificationService(NotificationRepository notificationRepository,
                                 NotificationTemplateRepository notificationTemplateRepository,
                                 IntegrationEmailClient emailClient) {
@@ -135,14 +139,16 @@ public class NotificationService {
             return;
         }
 
-        Notification inApp = new Notification();
-        inApp.setUser(recipient);
-        inApp.setTicket(ticket);
-        inApp.setType(NotificationType.IN_APP);
-        inApp.setEventType(eventType);
-        inApp.setSubject(subject);
-        inApp.setBody(body);
-        notificationRepository.save(inApp);
+        if (inAppEnabled) {
+            Notification inApp = new Notification();
+            inApp.setUser(recipient);
+            inApp.setTicket(ticket);
+            inApp.setType(NotificationType.IN_APP);
+            inApp.setEventType(eventType);
+            inApp.setSubject(subject);
+            inApp.setBody(body);
+            notificationRepository.save(inApp);
+        }
 
         if (!emailEnabled) {
             return;

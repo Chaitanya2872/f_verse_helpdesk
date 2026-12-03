@@ -33,7 +33,18 @@ public class Category {
     @Column(name = "name", nullable = false, length = 150)
     private String name;
 
+    /** Set on a subcategory: a top-level category of the same ticket type. */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "parent_category_id")
     private Category parentCategory;
+
+    @Column(name = "description")
+    private String description;
+
+    /** Inactive categories stay on existing tickets but are not offered for, or accepted on, new ones. */
+    @Column(name = "active", nullable = false)
+    private boolean active = true;
+
+    @Column(name = "sort_order", nullable = false)
+    private int sortOrder;
 }

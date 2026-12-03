@@ -45,6 +45,9 @@ public record TicketResponse(
         int reopenCount,
         String impact,
         String urgency,
-        String externalRef
+        String externalRef,
+        Long subcategoryId,
+        String subcategoryName,
+        java.time.LocalDate preferredDueDate
 ) {
 }

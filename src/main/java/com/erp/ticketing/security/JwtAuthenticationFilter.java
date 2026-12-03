@@ -103,9 +103,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String email = claims.get("email", String.class);
         String name = claims.get("name", String.class);
         Set<String> roles = userRoleResolver.resolveRoles(jwtService.extractRoles(claims), permissions);
+        Set<String> helpdeskPermissions = userRoleResolver.resolvePermissions(permissions, roles);
 
-        ErpUserPrincipal principal = new ErpUserPrincipal(subject, email, name, roles);
-        List<SimpleGrantedAuthority> authorities = userRoleResolver.resolveAuthorities(roles);
+        ErpUserPrincipal principal = new ErpUserPrincipal(subject, email, name, roles, helpdeskPermissions);
+        List<SimpleGrantedAuthority> authorities = userRoleResolver.resolveAuthorities(roles, helpdeskPermissions);
 
         UsernamePasswordAuthenticationToken authentication =
                 new UsernamePasswordAuthenticationToken(principal, null, authorities);

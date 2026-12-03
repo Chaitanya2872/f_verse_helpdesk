@@ -70,6 +70,10 @@ public class DirectorySyncService {
             user.setName(account.name());
             user.setEmail(account.email());
             user.setActive(account.active());
+            // The identity department decides department heads' reach (HomeDepartmentService).
+            String home = account.department() == null || account.department().isBlank() ? null : account.department().trim();
+            user.setHomeDepartment(home);
+            user.setHomeDepartmentCheckedAt(java.time.Instant.now());
             boolean admin = account.active() && isAdmin(account);
             if (admin) {
                 user.getRoles().add(adminRole);
@@ -121,6 +125,18 @@ public class DirectorySyncService {
             names.add(d.getDepartmentName().trim().toLowerCase(Locale.ROOT));
             codes.add(d.getCode());
         });
+        // An existing department with the same name as an identity department, not yet linked, is linked to it.
+        for (Department department : all) {
+            if (department.getIdentityDepartment() == null) {
+                String own = department.getDepartmentName().trim();
+                boolean known = accounts.stream().anyMatch(a -> a.department() != null
+                        && a.department().trim().equalsIgnoreCase(own));
+                if (known) {
+                    department.setIdentityDepartment(own);
+                    departments.save(department);
+                }
+            }
+        }
         int created = 0;
         for (IdentityDirectoryClient.Account account : accounts) {
             String name = account.department() == null ? "" : account.department().trim();
@@ -130,6 +146,7 @@ public class DirectorySyncService {
             Department department = new Department();
             department.setDepartmentName(name);
             department.setCode(uniqueCode(name, codes));
+            department.setIdentityDepartment(name);
             all.add(departments.save(department));
             created++;
         }

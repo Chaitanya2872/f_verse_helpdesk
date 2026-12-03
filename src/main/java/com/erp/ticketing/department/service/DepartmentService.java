@@ -45,12 +45,17 @@ public class DepartmentService {
         department.setDepartmentName(request.departmentName());
         department.setCode(normalizeCode(request.code(), request.departmentName()));
         department.setDescription(request.description());
+        department.setIdentityDepartment(normalizeIdentityDepartment(request.identityDepartment()));
         if (request.managerId() != null) {
             department.setManager(userService.getRequiredUser(request.managerId()));
         }
         if (request.slaPolicyId() != null) {
             department.setSlaPolicyId(requireSlaPolicy(request.slaPolicyId()));
         }
+        if (request.active() != null) {
+            department.setActive(request.active());
+        }
+        applyAssignment(department, request.assignmentMode(), request.unassignedAlertMinutes());
         department = departmentRepository.save(department);
         auditService.recordForCurrentUser("DEPARTMENT_CREATED", "DEPARTMENT", department.getId(), null, snapshot(department));
         return toResponse(department);
@@ -79,12 +84,19 @@ public class DepartmentService {
         if (request.description() != null) {
             department.setDescription(request.description());
         }
+        if (request.identityDepartment() != null) {
+            department.setIdentityDepartment(normalizeIdentityDepartment(request.identityDepartment()));
+        }
         if (request.managerId() != null) {
             department.setManager(userService.getRequiredUser(request.managerId()));
         }
         if (request.slaPolicyId() != null) {
             department.setSlaPolicyId(requireSlaPolicy(request.slaPolicyId()));
         }
+        if (request.active() != null) {
+            department.setActive(request.active());
+        }
+        applyAssignment(department, request.assignmentMode(), request.unassignedAlertMinutes());
         department = departmentRepository.save(department);
         auditService.recordForCurrentUser("DEPARTMENT_UPDATED", "DEPARTMENT", id, before, snapshot(department));
         return toResponse(department);
@@ -115,12 +127,33 @@ public class DepartmentService {
         return code.substring(0, Math.min(5, code.length()));
     }
 
+    /** Null leaves a setting unchanged; an alert time of 0 turns the unassigned alert off. */
+    private static void applyAssignment(Department department, String mode, Integer alertMinutes) {
+        if (mode != null && !mode.isBlank()) {
+            try {
+                department.setAssignmentMode(Department.AssignmentMode.valueOf(mode.trim().toUpperCase()));
+            } catch (IllegalArgumentException ex) {
+                throw new com.erp.ticketing.common.BadRequestException(
+                        "assignmentMode must be MANUAL, ROUND_ROBIN or LEAST_LOADED");
+            }
+        }
+        if (alertMinutes != null) {
+            if (alertMinutes < 0) {
+                throw new com.erp.ticketing.common.BadRequestException("unassignedAlertMinutes cannot be negative");
+            }
+            department.setUnassignedAlertMinutes(alertMinutes == 0 ? null : alertMinutes);
+        }
+    }
+
     private java.util.Map<String, Object> snapshot(Department d) {
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
         m.put("name", d.getDepartmentName());
         m.put("code", d.getCode());
         m.put("managerId", d.getManager() != null ? d.getManager().getId() : null);
         m.put("slaPolicyId", d.getSlaPolicyId());
+        m.put("active", d.isActive());
+        m.put("assignmentMode", d.getAssignmentMode().name());
+        m.put("unassignedAlertMinutes", d.getUnassignedAlertMinutes());
         return m;
     }
 
@@ -176,7 +209,20 @@ public class DepartmentService {
                 department.getDescription(),
                 manager != null ? manager.getId() : null,
                 manager != null ? manager.getName() : null,
-                department.getSlaPolicyId());
+                department.getSlaPolicyId(),
+                department.isActive(),
+                department.getAssignmentMode().name(),
+                department.getUnassignedAlertMinutes(),
+                department.getIdentityDepartment());
+    }
+
+    /** Trimmed; blank means "not linked". */
+    private static String normalizeIdentityDepartment(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private DepartmentMemberResponse toMemberResponse(DepartmentMember member) {

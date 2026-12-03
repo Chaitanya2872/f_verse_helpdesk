@@ -87,22 +87,39 @@ public class TicketNotificationRecorder {
             extras = new Extras(null, null, Instant.now());
         }
 
-        List<Recipient> recipients = recipientResolver.resolve(event.type(), ticket, assignee);
+        queue(event.type(), event.dedupeKey(), ticket, assignee, extras);
+        if (event.type() == NotificationEventType.TICKET_CREATED) {
+            // "Your ticket was created" to the creator and requester, separate from the department subscribers' mail.
+            queue(NotificationEventType.TICKET_CREATED_CONFIRMATION,
+                    NotificationEventType.TICKET_CREATED_CONFIRMATION.name() + ":" + ticket.getId(), ticket, null, extras);
+            // Routing or auto-assignment gave the ticket a handler at creation, without a TicketAssignedEvent: tell
+            // them as an assignment would. The key matches WhatsApp's for the same initial assignment.
+            User initialHandler = ticket.getAssignee();
+            if (initialHandler != null) {
+                queue(NotificationEventType.TICKET_ASSIGNED,
+                        "TICKET_ASSIGNED:" + ticket.getId() + ":" + initialHandler.getId() + ":initial", ticket,
+                        initialHandler, new Extras(initialHandler, null, ticket.getCreatedAt()));
+            }
+        }
+    }
+
+    private void queue(NotificationEventType type, String dedupeKey, Ticket ticket, User assignee, Extras extras) {
+        List<Recipient> recipients = recipientResolver.resolve(type, ticket, assignee);
         if (recipients.isEmpty()) {
-            log.info("No recipients for notification event", kv("event", event.type()), kv("ticketId", ticket.getId()));
+            log.info("No recipients for notification event", kv("event", type), kv("ticketId", ticket.getId()));
             return;
         }
 
-        Message message = composer.compose(event.type(), ticket, extras);
+        Message message = composer.compose(type, ticket, extras);
         String correlationId = MDC.get(CorrelationIdFilter.MDC_KEY);
         int written = 0;
         for (Recipient recipient : recipients) {
-            String key = event.dedupeKey() + ":" + recipient.userId() + ":" + DeliveryChannel.EMAIL;
-            written += outbox.insertIfAbsent(key, event.type().name(), DeliveryChannel.EMAIL.name(), ticket.getId(),
+            String key = dedupeKey + ":" + recipient.userId() + ":" + DeliveryChannel.EMAIL;
+            written += outbox.insertIfAbsent(key, type.name(), DeliveryChannel.EMAIL.name(), ticket.getId(),
                     recipient.userId(), recipient.name(), recipient.email(), message.subject(), message.html(),
                     message.text(), correlationId);
         }
-        log.info("Recorded notification event", kv("event", event.type()), kv("ticketId", ticket.getId()),
+        log.info("Recorded notification event", kv("event", type), kv("ticketId", ticket.getId()),
                 kv("recipients", recipients.size()), kv("queued", written));
     }
 }

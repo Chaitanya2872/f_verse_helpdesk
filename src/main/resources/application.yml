@@ -14,6 +14,11 @@ spring:
       - optional:file:../../../.env[.properties]
   application:
     name: helpdesk-service
+  # Matches AttachmentService's 10 MB per-file limit; Spring's 1 MB default rejected larger files before that check.
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
   jpa:
@@ -75,6 +80,8 @@ app:
     # Ticket emails go helpdesk -> integration-service -> notifications-service -> SMTP.
     # SMTP settings live only in notifications-service.
     email-enabled: ${HELPDESK_EMAIL_ENABLED:true}
+    # In-app (bell) notifications written by the helpdesk itself.
+    in-app-enabled: ${HELPDESK_IN_APP_NOTIFICATIONS_ENABLED:true}
     integration-url: ${INTEGRATION_SERVICE_URL:http://integration-service}
   # Connection to the separate Asset Manager service (asset-management). Tickets, problems, changes and
   # major incidents reference its assets by id; the lookup searches it and a new ASSET_MANAGER reference

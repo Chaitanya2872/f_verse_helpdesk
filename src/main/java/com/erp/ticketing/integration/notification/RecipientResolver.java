@@ -1,6 +1,10 @@
 package com.erp.ticketing.integration.notification;
 
+import com.erp.ticketing.department.repository.DepartmentMemberRepository;
+import com.erp.ticketing.ticket.repository.TicketWatcherRepository;
+import com.erp.ticketing.user.repository.UserRepository;
 import com.erp.ticketing.integration.notification.model.TicketNotificationRecipient;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.erp.ticketing.integration.notification.repository.TicketNotificationRecipientRepository;
 import com.erp.ticketing.ticket.model.Ticket;
 import com.erp.ticketing.user.model.User;
@@ -22,8 +26,11 @@ import static net.logstash.logback.argument.StructuredArguments.kv;
  *
  * <ul>
  *   <li>created: the configured creation subscribers for the ticket's department</li>
+ *   <li>created confirmation: the ticket's creator and requester</li>
  *   <li>assigned: the new handler only</li>
- *   <li>resolved: the configured resolution subscribers, the ticket's creator and requester, and the handler</li>
+ *   <li>resolved: the configured resolution subscribers, the ticket's creator and requester, the handler, and its
+ *       watchers (STANDARD tickets only)</li>
+ *   <li>still unassigned: the department's leads and its manager</li>
  * </ul>
  * Inactive accounts and people without an email address are skipped. Someone who appears more than once
  * (an admin who is also the handler, say) is returned once, keyed by user id and by normalised address.
@@ -38,9 +45,23 @@ public class RecipientResolver {
     }
 
     private final TicketNotificationRecipientRepository subscriptions;
+    private final DepartmentMemberRepository departmentMembers;
+    private final TicketWatcherRepository watchers;
+    private final UserRepository users;
 
-    public RecipientResolver(TicketNotificationRecipientRepository subscriptions) {
+    @Autowired
+    public RecipientResolver(TicketNotificationRecipientRepository subscriptions,
+                             DepartmentMemberRepository departmentMembers,
+                             TicketWatcherRepository watchers, UserRepository users) {
         this.subscriptions = subscriptions;
+        this.departmentMembers = departmentMembers;
+        this.watchers = watchers;
+        this.users = users;
+    }
+
+    /** For unit tests that cover neither the unassigned-ticket alert nor watchers. */
+    public RecipientResolver(TicketNotificationRecipientRepository subscriptions) {
+        this(subscriptions, null, null, null);
     }
 
     public List<Recipient> resolve(NotificationEventType type, Ticket ticket, User assignee) {
@@ -48,6 +69,10 @@ public class RecipientResolver {
         Long departmentId = ticket.getDepartment() != null ? ticket.getDepartment().getId() : null;
         switch (type) {
             case TICKET_CREATED -> candidates.addAll(subscribed(type, departmentId));
+            case TICKET_CREATED_CONFIRMATION -> {
+                candidates.add(ticket.getCreator());
+                candidates.add(ticket.getRequester());
+            }
             case TICKET_ASSIGNED -> {
                 if (assignee != null) {
                     candidates.add(assignee);
@@ -58,9 +83,33 @@ public class RecipientResolver {
                 candidates.add(ticket.getCreator());
                 candidates.add(ticket.getRequester());
                 candidates.add(ticket.getAssignee());
+                candidates.addAll(watchersOf(ticket));
+            }
+            case TICKET_UNASSIGNED -> {
+                if (departmentId != null && departmentMembers != null) {
+                    departmentMembers.findByDepartment_IdAndLeadTrue(departmentId)
+                            .forEach(m -> candidates.add(m.getUser()));
+                }
+                if (ticket.getDepartment() != null) {
+                    candidates.add(ticket.getDepartment().getManager());
+                }
+            }
+            default -> {
+                // TICKET_REMINDER is WhatsApp-only.
             }
         }
         return dedupe(candidates, ticket, type);
+    }
+
+    /** Watchers of a STANDARD ticket; a restricted ticket's watchers are not emailed its details. */
+    private List<User> watchersOf(Ticket ticket) {
+        if (watchers == null || users == null
+                || ticket.getConfidentiality() != com.erp.ticketing.ticket.model.Confidentiality.STANDARD) {
+            return List.of();
+        }
+        List<Long> ids = watchers.findByTicketIdOrderByCreatedAtAsc(ticket.getId()).stream()
+                .map(com.erp.ticketing.ticket.model.TicketWatcher::getUserId).toList();
+        return ids.isEmpty() ? List.of() : users.findAllById(ids);
     }
 
     private List<User> subscribed(NotificationEventType type, Long departmentId) {

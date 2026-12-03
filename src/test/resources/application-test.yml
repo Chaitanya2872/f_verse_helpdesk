@@ -23,8 +23,19 @@ app:
   approvals:
     timeout-job:
       enabled: false
+  # Tests call UnassignedTicketAlertJob.scan directly.
+  assignment:
+    unassigned-alert:
+      enabled: false
+  # Pinned, not ${...}: application.yml imports a developer's git-ignored .env, which must not change test behaviour.
+  # Tests that need the notification-service or WhatsApp turn them on with @TestPropertySource.
   notifications:
     email-enabled: false
+    in-app-enabled: true
+  notification-service:
+    enabled: false
+  whatsapp:
+    enabled: false
   # No Asset Manager runs alongside the tests; AssetManagerClientTest covers that contract with a mock server.
   asset-manager:
     enabled: false

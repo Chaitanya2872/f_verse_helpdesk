@@ -107,6 +107,13 @@ public class ReportingController {
         return reportingService.ticketsByPriority(dateFrom, dateTo, typeId, departmentId);
     }
 
+    /** Open tickets by age band (0-1, 2-3, 4-7, 8-14, 15+ days), over the tickets the caller may see. */
+    @GetMapping("/aging")
+    public List<com.erp.ticketing.reporting.dto.TicketAgingResponse> aging(@RequestParam(required = false) Long typeId,
+                                                                          @RequestParam(required = false) Long departmentId) {
+        return reportingService.aging(typeId, departmentId, java.time.Instant.now());
+    }
+
     @GetMapping("/department-workload")
     public List<DepartmentWorkloadResponse> departmentWorkload(@RequestParam(required = false) Long departmentId,
                                                                 @AuthenticationPrincipal ErpUserPrincipal principal) {

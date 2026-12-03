@@ -57,6 +57,30 @@ public class JwtService {
                 .compact();
     }
 
+    /**
+     * A token shaped like identity-service's: platform role names plus a {@code permissions} claim,
+     * so the helpdesk resolves its access from permission keys. Used by integration tests.
+     */
+    public String generateIdentityToken(String subject, String email, String name,
+                                        Set<String> platformRoles, Set<String> permissions) {
+        if (signingKey == null) {
+            throw new IllegalStateException(
+                    "app.security.jwt.private-key (JWT_PRIVATE_KEY) is not set; this service cannot mint tokens.");
+        }
+        Date now = new Date();
+        Date expiry = new Date(now.getTime() + expirationMs);
+        return Jwts.builder()
+                .subject(subject)
+                .claim("email", email)
+                .claim("name", name)
+                .claim("roles", List.copyOf(platformRoles))
+                .claim("permissions", List.copyOf(permissions))
+                .issuedAt(now)
+                .expiration(expiry)
+                .signWith(signingKey, Jwts.SIG.RS256)
+                .compact();
+    }
+
     @SuppressWarnings("unchecked")
     public Set<String> extractRoles(Claims claims) {
         List<String> roles = claims.get("roles", List.class);

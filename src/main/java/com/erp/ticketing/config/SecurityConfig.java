@@ -1,6 +1,7 @@
 package com.erp.ticketing.config;
 
 import com.erp.ticketing.security.CorrelationIdFilter;
+import com.erp.ticketing.security.HelpdeskPermission;
 import com.erp.ticketing.security.JwtAuthenticationFilter;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -36,6 +37,10 @@ public class SecurityConfig {
         this.correlationIdFilter = correlationIdFilter;
     }
 
+    private static String perm(String key) {
+        return HelpdeskPermission.authority(key);
+    }
+
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
@@ -55,18 +60,34 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 
+                        // Ticket Settings: each area has its own permission key (identity-service V52).
+                        .requestMatchers(BASE + "/admin/identity-departments").hasAuthority(perm(HelpdeskPermission.SETTINGS_DEPARTMENTS))
+                        .requestMatchers(BASE + "/admin/departments/**")
+                        .hasAnyAuthority(perm(HelpdeskPermission.SETTINGS_DEPARTMENTS), perm(HelpdeskPermission.SETTINGS_TICKET_TYPES))
+                        .requestMatchers(BASE + "/admin/ticket-types/**", BASE + "/admin/categories/**", BASE + "/admin/forms/**")
+                        .hasAuthority(perm(HelpdeskPermission.SETTINGS_TICKET_TYPES))
+                        .requestMatchers(BASE + "/admin/sla-calendars/**", BASE + "/admin/sla-policies/**")
+                        .hasAuthority(perm(HelpdeskPermission.SETTINGS_SLA))
+                        .requestMatchers(BASE + "/admin/notification-templates/**", BASE + "/admin/notification-recipients/**")
+                        .hasAuthority(perm(HelpdeskPermission.SETTINGS_NOTIFICATIONS))
+                        .requestMatchers(BASE + "/admin/routing-rules/**").hasAuthority(perm(HelpdeskPermission.SETTINGS_ROUTING))
+                        // Everything else under /admin (audit, workflow, automation, approval policies,
+                        // notification outbox) is not in the UI and stays with helpdesk admins.
                         .requestMatchers(BASE + "/admin/**").hasRole("ADMIN")
 
-                        // Department reads feed assignment dropdowns; changes are admin-only.
+                        // Department reads feed the ticket form and assignment dropdowns; changes are settings.
                         .requestMatchers(HttpMethod.GET, BASE + "/departments/**").hasAnyRole(ALL_ROLES)
-                        .requestMatchers(BASE + "/departments/**").hasRole("ADMIN")
+                        .requestMatchers(BASE + "/departments/**").hasAuthority(perm(HelpdeskPermission.SETTINGS_DEPARTMENTS))
 
-
-                        // Requesters see their own dashboard, never cross-department aggregates.
+                        // Everyone gets their own small dashboard summary; the dashboard and reports need the key.
                         .requestMatchers(HttpMethod.GET, BASE + "/reports/dashboard/summary").hasAnyRole(ALL_ROLES)
-                        .requestMatchers(BASE + "/reports/**").hasAnyRole(STAFF)
+                        .requestMatchers(BASE + "/reports/**").hasAuthority(perm(HelpdeskPermission.DASHBOARD_VIEW))
 
-                        .requestMatchers(HttpMethod.POST, BASE + "/tickets/bulk-action").hasAnyRole(STAFF)
+                        .requestMatchers(HttpMethod.POST, BASE + "/tickets").hasAuthority(perm(HelpdeskPermission.TICKET_CREATE))
+                        // Each ticket in a bulk action is still checked by TicketService.update.
+                        .requestMatchers(HttpMethod.POST, BASE + "/tickets/bulk-action").hasAnyAuthority(
+                                perm(HelpdeskPermission.TICKET_ASSIGN), perm(HelpdeskPermission.TICKET_REASSIGN),
+                                perm(HelpdeskPermission.TICKET_ASSIGN_DEPARTMENT), perm(HelpdeskPermission.TICKET_STATUS))
 
                         // Problems, changes and major incidents are worked by staff; requesters only get the
                         // customer-facing view of active incidents.

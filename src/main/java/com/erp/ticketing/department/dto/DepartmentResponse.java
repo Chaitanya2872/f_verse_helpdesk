@@ -7,6 +7,10 @@ public record DepartmentResponse(
         String description,
         Long managerId,
         String managerName,
-        Long slaPolicyId
+        Long slaPolicyId,
+        boolean active,
+        String assignmentMode,
+        Integer unassignedAlertMinutes,
+        String identityDepartment
 ) {
 }

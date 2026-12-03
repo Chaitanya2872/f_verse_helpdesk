@@ -25,8 +25,8 @@ import static net.logstash.logback.argument.StructuredArguments.kv;
 
 /**
  * Builds the subject and body of a ticket email from the admin-editable templates
- * {@code EMAIL_TICKET_CREATED}, {@code EMAIL_TICKET_ASSIGNED} and {@code EMAIL_TICKET_RESOLVED} (seeded by
- * V23, edited under Admin &gt; Notification Templates). The body is HTML; {@code {{placeholder}}} values are
+ * {@code EMAIL_TICKET_CREATED}, {@code EMAIL_TICKET_CREATED_CONFIRMATION}, {@code EMAIL_TICKET_ASSIGNED} and
+ * {@code EMAIL_TICKET_RESOLVED} (seeded by V23 and V25, edited under Admin &gt; Notification Templates). The body is HTML; {@code {{placeholder}}} values are
  * HTML-escaped, so ticket text can never inject markup. If a template is missing or fails to render, the
  * built-in wording below is used so a mail still goes out.
  *
@@ -164,8 +164,10 @@ public class TicketEmailComposer {
     private Message composeBuiltIn(NotificationEventType type, Ticket ticket, Extras extras, Map<String, String> v) {
         String headline = switch (type) {
             case TICKET_CREATED -> "New ticket " + v.get("ticketNumber");
+            case TICKET_CREATED_CONFIRMATION -> "Your ticket has been created: " + v.get("ticketNumber");
             case TICKET_ASSIGNED -> "Ticket assigned to you: " + v.get("ticketNumber");
             case TICKET_RESOLVED -> "Ticket resolved: " + v.get("ticketNumber");
+            case TICKET_UNASSIGNED -> "Still unassigned: " + v.get("ticketNumber");
             // Reminders are WhatsApp-only and never composed as email; kept so the switch stays exhaustive.
             case TICKET_REMINDER -> "Ticket reminder: " + v.get("ticketNumber");
         };
@@ -175,7 +177,7 @@ public class TicketEmailComposer {
         rows.add(new String[] {"Ticket", v.get("ticketNumber") + " - " + v.get("title")});
         rows.add(new String[] {"Description", v.get("description")});
         switch (type) {
-            case TICKET_CREATED -> {
+            case TICKET_CREATED, TICKET_CREATED_CONFIRMATION -> {
                 rows.add(new String[] {"Created by", v.get("creatorName")});
                 rows.add(new String[] {"Created", v.get("createdAt")});
             }
@@ -190,6 +192,13 @@ public class TicketEmailComposer {
                 rows.add(new String[] {"Handled by", v.get("handlerName")});
                 rows.add(new String[] {"Resolved", v.get("resolvedAt")});
                 rows.add(new String[] {"Resolution notes", v.get("resolutionNotes")});
+            }
+            case TICKET_UNASSIGNED -> {
+                rows.add(new String[] {"Requested by", v.get("requesterName")});
+                rows.add(new String[] {"Created", v.get("createdAt")});
+                rows.add(new String[] {"Resolution due", v.get("resolutionDue")});
+            }
+            default -> {
             }
         }
         rows.add(new String[] {"Department", v.get("department")});

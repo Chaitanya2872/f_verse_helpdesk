@@ -51,6 +51,14 @@ public class User extends BaseEntity {
     @Column(name = "is_active", nullable = false)
     private boolean active = true;
 
+    /** The person's department in identity-service (from Fawnix), cached; see HomeDepartmentService. */
+    @Column(name = "home_department", length = 160)
+    private String homeDepartment;
+
+    /** When {@link #homeDepartment} was last fetched from identity-service; null = never. */
+    @Column(name = "home_department_checked_at")
+    private Instant homeDepartmentCheckedAt;
+
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 

@@ -83,19 +83,27 @@ class EnterpriseFlowsIT {
     }
 
     @Test
-    void agentsOnlySeeStandardTicketsOfTheirDepartmentsAndAdminsSeeAll() throws Exception {
+    void helpdeskDepartmentMembershipNoLongerOpensTicketsButViewAllDoes() throws Exception {
         String requester = user("req");
         long id = createTicket(requester, "REQUESTER", INCIDENT, "P3");
-        String member = staff("member");
-        String outsider = user("outsider");
+        // A member of the department the ticket landed in, holding only the legacy agent key.
+        String member = user("member");
+        long memberId = json.readTree(mvc.perform(get("/api/helpdesk/me").header("Authorization",
+                        identity(member, "feature.helpdesk.agent")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("id").asLong();
+        mvc.perform(post("/api/helpdesk/departments/1/members").header("Authorization", bearer(user("setup-admin"), "ADMIN"))
+                        .contentType("application/json").content("{\"userId\": " + memberId + ", \"isLead\": false}"))
+                .andExpect(status().isCreated());
+        String viewer = user("viewer");
         String admin = user("admin");
 
-        mvc.perform(get("/api/helpdesk/tickets/{id}", id).header("Authorization", bearer(member, "AGENT")))
-                .andExpect(status().isOk());
-        mvc.perform(get("/api/helpdesk/tickets/{id}", id).header("Authorization", bearer(outsider, "AGENT")))
+        mvc.perform(get("/api/helpdesk/tickets/{id}", id).header("Authorization", identity(member, "feature.helpdesk.agent")))
                 .andExpect(status().isNotFound());
-        mvc.perform(get("/api/helpdesk/tickets").header("Authorization", bearer(outsider, "AGENT")))
+        mvc.perform(get("/api/helpdesk/tickets").header("Authorization", identity(member, "feature.helpdesk.agent")))
                 .andExpect(jsonPath("$.content[?(@.id == " + id + ")]").doesNotExist());
+        mvc.perform(get("/api/helpdesk/tickets/{id}", id).header("Authorization",
+                        identity(viewer, "feature.helpdesk.ticket.view.all")))
+                .andExpect(status().isOk());
         mvc.perform(get("/api/helpdesk/tickets/{id}", id).header("Authorization", bearer(admin, "ADMIN")))
                 .andExpect(status().isOk());
     }
@@ -168,7 +176,7 @@ class EnterpriseFlowsIT {
     void requesterCannotChangePriorityOrAssignee() throws Exception {
         String req = user("req");
         long id = createTicket(req, "REQUESTER", INCIDENT, "P3");
-        update(req, "REQUESTER", id, "{\"priority\": \"P1\"}").andExpect(status().isBadRequest());
+        update(req, "REQUESTER", id, "{\"priority\": \"P1\"}").andExpect(status().isForbidden());
         update(req, "REQUESTER", id, "{\"status\": \"CANCELLED\", \"reason\": \"no longer needed\"}")
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
     }
@@ -848,38 +856,43 @@ class EnterpriseFlowsIT {
     @Test
     void reportsAndDashboardCountsFollowTheSameVisibilityAsTheTicketList() throws Exception {
         String admin = user("admin");
-        String member = staff("member");
-        String outsider = user("outsider");
+        String viewer = user("viewer");
+        String employee = user("employee");
         String requester = user("req");
+        String viewerKeys = "feature.helpdesk.ticket.view.all,feature.helpdesk.dashboard.view";
 
-        int memberBefore = totalTickets(member, "AGENT");
-        int outsiderBefore = totalTickets(outsider, "AGENT");
-        int adminBefore = totalTickets(admin, "ADMIN");
+        int viewerBefore = totalTickets(identity(viewer, viewerKeys.split(",")));
+        int adminBefore = totalTickets(bearer(admin, "ADMIN"));
 
         createTicket(requester, "REQUESTER", INCIDENT, "P3");
         long secretType = createType(admin, "Counted " + UUID.randomUUID(), "CONFIDENTIAL");
         createTicket(requester, "REQUESTER", secretType, "P3");
 
-        // A department member sees the standard ticket, never the confidential one; an agent outside any
-        // department sees neither; the admin sees the standard ticket but gets no implicit access to the secret.
-        assertThat(totalTickets(member, "AGENT")).isEqualTo(memberBefore + 1);
-        assertThat(totalTickets(outsider, "AGENT")).isEqualTo(outsiderBefore);
-        assertThat(totalTickets(admin, "ADMIN")).isEqualTo(adminBefore + 1);
+        // View All sees the standard ticket, never the confidential one; so does the admin, who gets no
+        // implicit access to the secret either.
+        assertThat(totalTickets(identity(viewer, viewerKeys.split(",")))).isEqualTo(viewerBefore + 1);
+        assertThat(totalTickets(bearer(admin, "ADMIN"))).isEqualTo(adminBefore + 1);
 
-        // The ticket-list header counts and the dashboard summary agree with that for the outsider.
-        mvc.perform(get("/api/helpdesk/tickets/summary").header("Authorization", bearer(outsider, "AGENT")))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.openTickets").value(0));
-        mvc.perform(get("/api/helpdesk/reports/dashboard/summary").header("Authorization", bearer(outsider, "AGENT")))
+        // An employee who raised nothing and was assigned nothing counts nothing, and has no reports.
+        mvc.perform(get("/api/helpdesk/tickets/summary").header("Authorization", identity(employee)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalTickets").value(0));
+        mvc.perform(get("/api/helpdesk/reports/dashboard/summary").header("Authorization", identity(employee)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.kpis.myOpenTickets").value(0));
-        mvc.perform(get("/api/helpdesk/reports/escalations").header("Authorization", bearer(outsider, "AGENT")))
-                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
-        mvc.perform(get("/api/helpdesk/reports/kpis").header("Authorization", bearer(outsider, "AGENT")))
-                .andExpect(jsonPath("$.ticketsInPeriod").value(0));
+        mvc.perform(get("/api/helpdesk/reports/summary").header("Authorization", identity(employee)))
+                .andExpect(status().isForbidden());
     }
 
-    private int totalTickets(String who, String role) throws Exception {
-        return json.readTree(mvc.perform(get("/api/helpdesk/reports/summary").header("Authorization", bearer(who, role)))
+    private int totalTickets(String authorization) throws Exception {
+        return json.readTree(mvc.perform(get("/api/helpdesk/reports/summary").header("Authorization", authorization))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("totalTickets").asInt();
+    }
+
+    /** An identity-service-shaped token: an ordinary employee plus the given helpdesk keys. */
+    private String identity(String login, String... keys) {
+        Set<String> permissions = new java.util.HashSet<>(Set.of("module.helpdesk", "page.helpdesk",
+                "feature.helpdesk.ticket.create"));
+        permissions.addAll(Set.of(keys));
+        return "Bearer " + jwt.generateIdentityToken(login, login + "@example.com", login, Set.of("ROLE_EMPLOYEE"), permissions);
     }
 
     // ------------------------------------------------------------ helpers

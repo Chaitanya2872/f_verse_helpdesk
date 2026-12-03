@@ -122,6 +122,23 @@ class NotificationIntegrationIT {
     }
 
     @Test
+    void creationSendsTheCreatorAConfirmationEvenWithNoSubscribers() throws Exception {
+        String requester = user("req");
+
+        long ticketId = createTicket(requester, "REQUESTER");
+
+        assertThat(rows(ticketId, NotificationEventType.TICKET_CREATED)).isEmpty();
+        List<NotificationOutbox> rows = rows(ticketId, NotificationEventType.TICKET_CREATED_CONFIRMATION);
+        assertThat(rows).extracting(NotificationOutbox::getRecipientUserId)
+                .as("creator and requester are the same person: one mail")
+                .containsExactly(me(requester, "REQUESTER"));
+        NotificationOutbox row = rows.get(0);
+        assertThat(row.getChannel()).isEqualTo(DeliveryChannel.EMAIL);
+        assertThat(row.getSubject()).startsWith("Your ticket has been created");
+        assertThat(row.getBodyHtml()).contains("https://helpdesk.example.test/helpdesk/tickets/" + ticketId);
+    }
+
+    @Test
     void aSubscriptionScopedToAnotherDepartmentDoesNotFire() throws Exception {
         String hr = user("hr");
         long userId = me(hr, "REQUESTER");
@@ -266,9 +283,10 @@ class NotificationIntegrationIT {
         long afterCreate = outbox.count();
         update(agent, "AGENT", ticketId, "{\"status\": \"IN_PROGRESS\"}").andExpect(status().isOk());
         update(agent, "AGENT", ticketId, "{\"status\": \"RESOLVED\"}").andExpect(status().isBadRequest());
-        update(requester, "REQUESTER", ticketId, "{\"assigneeId\": " + me(agent, "AGENT") + "}").andExpect(status().isBadRequest());
+        update(requester, "REQUESTER", ticketId, "{\"assigneeId\": " + me(agent, "AGENT") + "}").andExpect(status().isForbidden());
 
-        assertThat(afterCreate - before).isEqualTo(1); // only the successful creation, for the one subscriber
+        // Only the successful creation: one mail for the subscriber, one confirmation for the requester.
+        assertThat(afterCreate - before).isEqualTo(2);
         assertThat(outbox.count()).isEqualTo(afterCreate);
         assertThat(rows(ticketId, NotificationEventType.TICKET_RESOLVED)).isEmpty();
         assertThat(rows(ticketId, NotificationEventType.TICKET_ASSIGNED)).isEmpty();
@@ -287,7 +305,7 @@ class NotificationIntegrationIT {
         session.doWork(connection -> {
             Savepoint savepoint = connection.setSavepoint();
             publisher.publishEvent(new TicketCreatedEvent(ticketId));
-            assertThat(outbox.findByTicketIdOrderByIdAsc(ticketId)).hasSize(1);
+            assertThat(outbox.findByTicketIdOrderByIdAsc(ticketId)).as("subscriber mail + creator confirmation").hasSize(2);
             connection.rollback(savepoint);
         });
         entityManager.clear();
@@ -314,6 +332,7 @@ class NotificationIntegrationIT {
     void anAcceptedHandOverIsRecordedAndNotRepeated() throws Exception {
         subscribe(user("admin"), "TICKET_CREATED");
         long ticketId = createTicket(user("req"), "REQUESTER");
+        dropConfirmations(ticketId);
 
         assertThat(dispatcher.dispatchDue()).isEqualTo(1);
         assertThat(dispatcher.dispatchDue()).isZero();
@@ -352,6 +371,7 @@ class NotificationIntegrationIT {
     void serverErrorsAreRetriedWithGrowingBackoffUntilTheyAreAccepted() throws Exception {
         subscribe(user("admin"), "TICKET_CREATED");
         long ticketId = createTicket(user("req"), "REQUESTER");
+        dropConfirmations(ticketId);
         when(client.sendEmail(any(), any()))
                 .thenReturn(DeliveryOutcome.retryable(503, "HTTP 503", null))
                 .thenReturn(DeliveryOutcome.retryable(502, "SMTP down", null))
@@ -379,6 +399,7 @@ class NotificationIntegrationIT {
     void retriesAreBoundedAndAFailedMessageCanBeRetriedSafely() throws Exception {
         subscribe(user("admin"), "TICKET_CREATED");
         long ticketId = createTicket(user("req"), "REQUESTER");
+        dropConfirmations(ticketId);
         when(client.sendEmail(any(), any())).thenReturn(DeliveryOutcome.retryable(503, "HTTP 503", null));
         NotificationOutbox row = rows(ticketId, NotificationEventType.TICKET_CREATED).get(0);
 
@@ -517,6 +538,12 @@ class NotificationIntegrationIT {
         return outbox.findByTicketIdOrderByIdAsc(ticketId).stream().filter(r -> r.getEventType() == type).toList();
     }
 
+    /** Removes the creator's confirmation mail so a dispatch test follows the subscriber's mail alone. */
+    private void dropConfirmations(long ticketId) {
+        outbox.deleteAll(rows(ticketId, NotificationEventType.TICKET_CREATED_CONFIRMATION));
+        outbox.flush();
+    }
+
     /** Pulls the row's retry time into the past so the next dispatch picks it up. */
     private void makeDue(NotificationOutbox row) {
         row.setNextAttemptAt(Instant.now().minusSeconds(1));
@@ -532,7 +559,9 @@ class NotificationIntegrationIT {
     }
 
     private void assign(String adminLogin, long ticketId, String handlerLogin) throws Exception {
-        update(adminLogin, "ADMIN", ticketId, "{\"assigneeId\": " + me(handlerLogin, "AGENT") + "}").andExpect(status().isOk());
+        // A reason is required when the ticket already has a handler (guide section 8); harmless on a first assignment.
+        update(adminLogin, "ADMIN", ticketId, "{\"assigneeId\": " + me(handlerLogin, "AGENT")
+                + ", \"reason\": \"test reassignment\"}").andExpect(status().isOk());
     }
 
     private long createTicket(String login, String role) throws Exception {

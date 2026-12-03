@@ -1,17 +1,20 @@
 package com.erp.ticketing.ticket.service;
 
 import com.erp.ticketing.common.NotFoundException;
-import com.erp.ticketing.department.model.DepartmentMember;
-import com.erp.ticketing.department.repository.DepartmentMemberRepository;
+import com.erp.ticketing.department.service.HomeDepartmentService;
 import com.erp.ticketing.security.ErpUserPrincipal;
+import com.erp.ticketing.security.HelpdeskPermission;
 import com.erp.ticketing.ticket.model.Confidentiality;
 import com.erp.ticketing.ticket.model.Ticket;
 import com.erp.ticketing.ticket.model.TicketAccessGrant;
+import com.erp.ticketing.ticket.model.TicketWatcher;
 import com.erp.ticketing.ticket.repository.TicketAccessGrantRepository;
+import com.erp.ticketing.ticket.repository.TicketWatcherRepository;
 import com.erp.ticketing.user.model.User;
 import com.erp.ticketing.user.service.UserService;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -23,33 +26,49 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The single place that decides who may see a ticket (BRS 3.1, 7.1, 18.1).
+ * The single place that decides who may see a ticket.
  *
  * <ul>
- *   <li>Requester-only callers see only tickets they requested or created.</li>
- *   <li>Admins see every STANDARD ticket; agents and managers see STANDARD tickets of the
- *       departments they belong to, plus any they requested, created or are assigned.</li>
- *   <li>RESTRICTED / CONFIDENTIAL tickets are visible only to the requester,
- *       creator, current assignee and explicitly granted users; RESTRICTED
- *       additionally opens to leads of the owning department. Platform ADMIN
- *       gets no implicit access - it must be granted.</li>
+ *   <li>Everyone sees the tickets they raised (requested or created) and the tickets assigned to
+ *       them, whatever their confidentiality, plus STANDARD tickets they watch and any ticket they
+ *       hold an explicit access grant for.</li>
+ *   <li>{@code feature.helpdesk.ticket.view.department} (department heads) adds the STANDARD and
+ *       RESTRICTED tickets of the helpdesk departments linked to the person's identity department
+ *       (see {@link HomeDepartmentService}).</li>
+ *   <li>{@code feature.helpdesk.ticket.view.all} adds every STANDARD ticket.</li>
+ *   <li>CONFIDENTIAL tickets never open by permission - only to the people above by name, or a grant.</li>
  * </ul>
- * Anything the caller cannot see is reported as not found, never forbidden, so a
+ * Membership of a helpdesk department no longer grants visibility; it only feeds automatic
+ * assignment. Anything the caller cannot see is reported as not found, never forbidden, so a
  * guessed ID reveals nothing.
  */
 @Service
 public class TicketAccessService {
 
     private final TicketAccessGrantRepository grantRepository;
-    private final DepartmentMemberRepository departmentMemberRepository;
     private final UserService userService;
+    private final TicketWatcherRepository watcherRepository;
+    private final HomeDepartmentService homeDepartmentService;
 
     public TicketAccessService(TicketAccessGrantRepository grantRepository,
-                                DepartmentMemberRepository departmentMemberRepository,
-                                UserService userService) {
+                               UserService userService,
+                               TicketWatcherRepository watcherRepository,
+                               HomeDepartmentService homeDepartmentService) {
         this.grantRepository = grantRepository;
-        this.departmentMemberRepository = departmentMemberRepository;
         this.userService = userService;
+        this.watcherRepository = watcherRepository;
+        this.homeDepartmentService = homeDepartmentService;
+    }
+
+    /** An unexpired explicit access grant. */
+    public boolean hasActiveGrant(Ticket ticket, User user) {
+        return grantRepository.hasActiveGrant(ticket.getId(), user.getId(), java.time.Instant.now());
+    }
+
+    /** Watchers see STANDARD tickets only; restricted ones need a grant. */
+    private boolean watchesStandard(Ticket ticket, User user) {
+        return ticket.getConfidentiality() == Confidentiality.STANDARD
+                && watcherRepository.existsByTicketIdAndUserId(ticket.getId(), user.getId());
     }
 
     /**
@@ -65,6 +84,11 @@ public class TicketAccessService {
         return Specification.where(null);
     }
 
+    /**
+     * True for callers holding none of the helpdesk staff roles. Still used by the backend-only
+     * features (internal notes, relations, confidentiality on create); ticket visibility and
+     * changes are decided by permission keys instead.
+     */
     public boolean isRequesterOnly(ErpUserPrincipal principal) {
         Set<String> roles = principal.roles();
         return roles.stream().noneMatch(r ->
@@ -72,22 +96,17 @@ public class TicketAccessService {
     }
 
     public boolean canView(Ticket ticket, ErpUserPrincipal principal, User user) {
-        if (isRequesterOnly(principal)) {
-            return isRequesterOrCreator(ticket, user);
-        }
-        boolean assignee = ticket.getAssignee() != null && ticket.getAssignee().getId().equals(user.getId());
-        if (isRequesterOrCreator(ticket, user) || assignee) {
+        if (isRequesterOrCreator(ticket, user) || isAssignee(ticket, user) || watchesStandard(ticket, user)) {
             return true;
         }
-        if (ticket.getConfidentiality() == Confidentiality.STANDARD
-                && (isAdmin(principal) || departmentIds(user.getId()).contains(ticket.getDepartment().getId()))) {
+        if (hasActiveGrant(ticket, user)) {
             return true;
         }
-        if (grantRepository.hasActiveGrant(ticket.getId(), user.getId(), java.time.Instant.now())) {
+        Confidentiality confidentiality = ticket.getConfidentiality();
+        if (confidentiality == Confidentiality.STANDARD && principal.has(HelpdeskPermission.TICKET_VIEW_ALL)) {
             return true;
         }
-        return ticket.getConfidentiality() == Confidentiality.RESTRICTED
-                && leadsDepartment(user.getId(), ticket.getDepartment().getId());
+        return confidentiality != Confidentiality.CONFIDENTIAL && inHeadedDepartment(ticket, principal, user);
     }
 
     public void assertVisible(Ticket ticket, ErpUserPrincipal principal, User user) {
@@ -96,41 +115,57 @@ public class TicketAccessService {
         }
     }
 
+    /**
+     * True when the caller is a department head (view.department) and the ticket belongs to one of
+     * the helpdesk departments linked to their identity department.
+     */
+    public boolean inHeadedDepartment(Ticket ticket, ErpUserPrincipal principal, User user) {
+        if (!principal.has(HelpdeskPermission.TICKET_VIEW_DEPARTMENT) || ticket.getDepartment() == null) {
+            return false;
+        }
+        return homeDepartmentService.headedDepartmentIds(user).contains(ticket.getDepartment().getId());
+    }
+
+    /** The helpdesk departments the caller heads; empty without view.department. */
+    public Set<Long> headedDepartmentIds(ErpUserPrincipal principal, User user) {
+        if (!principal.has(HelpdeskPermission.TICKET_VIEW_DEPARTMENT)) {
+            return Set.of();
+        }
+        return homeDepartmentService.headedDepartmentIds(user);
+    }
+
     /** Same rule as {@link #canView} expressed as a query predicate for list and search endpoints. */
     public Specification<Ticket> visibleTo(ErpUserPrincipal principal, User user) {
         Long userId = user.getId();
-        if (isRequesterOnly(principal)) {
-            return (root, query, cb) -> cb.or(
-                    cb.equal(root.get("requester").get("id"), userId),
-                    cb.equal(root.join("creator", jakarta.persistence.criteria.JoinType.LEFT).get("id"), userId));
-        }
-        List<DepartmentMember> memberships = departmentMemberRepository.findByUser_Id(userId);
-        List<Long> ledDepartments = memberships.stream()
-                .filter(DepartmentMember::isLead)
-                .map(m -> m.getDepartment().getId())
-                .toList();
-        List<Long> memberDepartments = memberships.stream().map(m -> m.getDepartment().getId()).toList();
-        boolean admin = isAdmin(principal);
+        boolean viewAll = principal.has(HelpdeskPermission.TICKET_VIEW_ALL);
+        Set<Long> headed = headedDepartmentIds(principal, user);
         return (root, query, cb) -> {
             List<Predicate> any = new ArrayList<>();
-            if (admin) {
-                any.add(cb.equal(root.get("confidentiality"), Confidentiality.STANDARD));
-            } else if (!memberDepartments.isEmpty()) {
-                any.add(cb.and(
-                        cb.equal(root.get("confidentiality"), Confidentiality.STANDARD),
-                        root.get("department").get("id").in(memberDepartments)));
-            }
             any.add(cb.equal(root.get("requester").get("id"), userId));
-            any.add(cb.equal(root.join("creator", jakarta.persistence.criteria.JoinType.LEFT).get("id"), userId));
-            any.add(cb.equal(root.join("assignee", jakarta.persistence.criteria.JoinType.LEFT).get("id"), userId));
+            any.add(cb.equal(root.join("creator", JoinType.LEFT).get("id"), userId));
+            any.add(cb.equal(root.join("assignee", JoinType.LEFT).get("id"), userId));
             any.add(cb.exists(grantSubquery(root, query, cb, userId)));
-            if (!ledDepartments.isEmpty()) {
+            any.add(watchedStandard(root, query, cb, userId));
+            if (viewAll) {
+                any.add(cb.equal(root.get("confidentiality"), Confidentiality.STANDARD));
+            }
+            if (!headed.isEmpty()) {
                 any.add(cb.and(
-                        cb.equal(root.get("confidentiality"), Confidentiality.RESTRICTED),
-                        root.get("department").get("id").in(ledDepartments)));
+                        cb.notEqual(root.get("confidentiality"), Confidentiality.CONFIDENTIAL),
+                        root.get("department").get("id").in(headed)));
             }
             return cb.or(any.toArray(new Predicate[0]));
         };
+    }
+
+    /** A STANDARD ticket the user watches. */
+    private Predicate watchedStandard(Root<Ticket> root, CriteriaQuery<?> query, CriteriaBuilder cb, Long userId) {
+        Subquery<Long> sub = query.subquery(Long.class);
+        Root<TicketWatcher> watcher = sub.from(TicketWatcher.class);
+        sub.select(watcher.<Long>get("userId")).where(
+                cb.equal(watcher.get("ticketId"), root.get("id")),
+                cb.equal(watcher.get("userId"), userId));
+        return cb.and(cb.equal(root.get("confidentiality"), Confidentiality.STANDARD), cb.exists(sub));
     }
 
     private Subquery<Long> grantSubquery(Root<Ticket> root, CriteriaQuery<?> query, CriteriaBuilder cb, Long userId) {
@@ -159,22 +194,13 @@ public class TicketAccessService {
         return canView(ticket, principal, user) || (deptManager != null && deptManager.getId().equals(user.getId()));
     }
 
-    private boolean isAdmin(ErpUserPrincipal principal) {
-        return principal.roles().stream().anyMatch(r -> "ADMIN".equalsIgnoreCase(r));
+    /** The ticket's current handler. */
+    public boolean isAssignee(Ticket ticket, User user) {
+        return ticket.getAssignee() != null && ticket.getAssignee().getId().equals(user.getId());
     }
 
-    private Set<Long> departmentIds(Long userId) {
-        return departmentMemberRepository.findByUser_Id(userId).stream()
-                .map(m -> m.getDepartment().getId()).collect(java.util.stream.Collectors.toSet());
-    }
-
-    private boolean isRequesterOrCreator(Ticket ticket, User user) {
+    public boolean isRequesterOrCreator(Ticket ticket, User user) {
         return ticket.getRequester().getId().equals(user.getId())
                 || (ticket.getCreator() != null && ticket.getCreator().getId().equals(user.getId()));
-    }
-
-    private boolean leadsDepartment(Long userId, Long departmentId) {
-        return departmentMemberRepository.findByDepartment_IdAndUser_Id(departmentId, userId)
-                .map(DepartmentMember::isLead).orElse(false);
     }
 }

@@ -66,12 +66,13 @@ public class NotificationServiceClient {
     private final ObjectMapper mapper;
 
     @Autowired
-    public NotificationServiceClient(RestClient.Builder builder, NotificationServiceProperties properties,
-                                     ObjectMapper mapper) {
+    public NotificationServiceClient(NotificationServiceProperties properties, ObjectMapper mapper) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
         factory.setReadTimeout((int) properties.getReadTimeout().toMillis());
-        this.restClient = builder.baseUrl(properties.getBaseUrl()).requestFactory(factory).build();
+        // Built directly: the only RestClient.Builder bean here is the load-balanced one, which would look the
+        // host of base-url ("localhost") up in Eureka and fail with "No instances available".
+        this.restClient = RestClient.builder().baseUrl(properties.getBaseUrl()).requestFactory(factory).build();
         this.properties = properties;
         this.mapper = mapper;
     }

@@ -43,17 +43,20 @@ public class WorkflowService {
         BASELINE.put(TicketStatus.ASSIGNED, EnumSet.of(TicketStatus.TRIAGE, TicketStatus.IN_PROGRESS,
                 TicketStatus.WAITING_CUSTOMER, TicketStatus.WAITING_APPROVAL, TicketStatus.CANCELLED));
         BASELINE.put(TicketStatus.IN_PROGRESS, EnumSet.of(TicketStatus.WAITING_CUSTOMER, TicketStatus.WAITING_VENDOR,
-                TicketStatus.WAITING_APPROVAL, TicketStatus.RESOLVED, TicketStatus.CANCELLED));
+                TicketStatus.WAITING_INTERNAL, TicketStatus.WAITING_APPROVAL, TicketStatus.RESOLVED,
+                TicketStatus.CANCELLED));
         BASELINE.put(TicketStatus.WAITING_CUSTOMER,
                 EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED, TicketStatus.CANCELLED));
         BASELINE.put(TicketStatus.WAITING_VENDOR,
+                EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED, TicketStatus.CANCELLED));
+        BASELINE.put(TicketStatus.WAITING_INTERNAL,
                 EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED, TicketStatus.CANCELLED));
         BASELINE.put(TicketStatus.WAITING_APPROVAL, EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.CANCELLED));
         BASELINE.put(TicketStatus.RESOLVED,
                 EnumSet.of(TicketStatus.CLOSED, TicketStatus.REOPENED, TicketStatus.IN_PROGRESS));
         BASELINE.put(TicketStatus.REOPENED, EnumSet.of(TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS,
-                TicketStatus.WAITING_CUSTOMER, TicketStatus.WAITING_VENDOR, TicketStatus.RESOLVED,
-                TicketStatus.CANCELLED));
+                TicketStatus.WAITING_CUSTOMER, TicketStatus.WAITING_VENDOR, TicketStatus.WAITING_INTERNAL,
+                TicketStatus.RESOLVED, TicketStatus.CANCELLED));
         BASELINE.put(TicketStatus.CLOSED, EnumSet.noneOf(TicketStatus.class));
         BASELINE.put(TicketStatus.CANCELLED, EnumSet.noneOf(TicketStatus.class));
     }

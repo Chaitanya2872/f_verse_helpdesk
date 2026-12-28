@@ -1,7 +1,6 @@
 package com.erp.ticketing.ticket.dto;
 
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 import java.time.LocalDate;
@@ -16,9 +15,12 @@ import java.util.Map;
  * <p>departmentId: the department chosen on the form. It must be active and offer the type; the ticket then goes
  * to that department. Without it, routing rules pick the department (the original behaviour).
  * subcategoryId: optional child of categoryId. preferredDueDate: optional, not in the past; does not change the SLA.
+ *
+ * <p>typeId may be omitted (the category-only form): the type is then the category's own type, or the built-in
+ * default-catalog type when no category is given either.
  */
 public record TicketCreateRequest(
-        @NotNull Long typeId,
+        Long typeId,
         Long categoryId,
         @NotBlank @Size(max = 500) String title,
         @Size(max = 20000) String description,

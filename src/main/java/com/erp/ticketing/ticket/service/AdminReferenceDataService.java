@@ -83,8 +83,11 @@ public class AdminReferenceDataService {
 
     @Transactional
     public CategoryResponse createCategory(CategoryCreateRequest request) {
-        TicketType ticketType = ticketTypeRepository.findById(request.ticketTypeId())
-                .orElseThrow(() -> new NotFoundException("Ticket type not found: " + request.ticketTypeId()));
+        TicketType ticketType = request.ticketTypeId() != null
+                ? ticketTypeRepository.findById(request.ticketTypeId())
+                        .orElseThrow(() -> new NotFoundException("Ticket type not found: " + request.ticketTypeId()))
+                : ticketTypeRepository.findFirstByDefaultCatalogTrue()
+                        .orElseThrow(() -> new BadRequestException("The built-in category catalog is missing (migration V32)"));
         Category category = new Category();
         category.setTicketType(ticketType);
         category.setName(request.name().strip());

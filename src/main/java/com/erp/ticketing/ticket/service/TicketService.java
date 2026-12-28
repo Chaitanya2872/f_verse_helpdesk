@@ -193,8 +193,22 @@ public class TicketService {
     public TicketResponse create(TicketCreateRequest request, ErpUserPrincipal principal) {
         User requester = userService.getOrCreateCurrentUser(principal);
 
-        TicketType type = ticketTypeRepository.findById(request.typeId())
-                .orElseThrow(() -> new NotFoundException("Ticket type not found: " + request.typeId()));
+        Category category = null;
+        if (request.categoryId() != null) {
+            category = categoryRepository.findById(request.categoryId())
+                    .orElseThrow(() -> new NotFoundException("Category not found: " + request.categoryId()));
+        }
+
+        // The category-only form sends no type: the category's own type applies.
+        TicketType type;
+        if (request.typeId() != null) {
+            type = ticketTypeRepository.findById(request.typeId())
+                    .orElseThrow(() -> new NotFoundException("Ticket type not found: " + request.typeId()));
+        } else if (category != null) {
+            type = category.getTicketType();
+        } else {
+            throw new BadRequestException("Choose a category");
+        }
 
         if (type.getLifecycleStatus() != TicketType.Lifecycle.PUBLISHED) {
             throw new BadRequestException("'" + type.getName() + "' is not accepting new requests");
@@ -203,12 +217,6 @@ public class TicketService {
         Map<String, Object> customFields = request.customFields();
         if (form != null) {
             customFields = formService.validate(form, customFields);
-        }
-
-        Category category = null;
-        if (request.categoryId() != null) {
-            category = categoryRepository.findById(request.categoryId())
-                    .orElseThrow(() -> new NotFoundException("Category not found: " + request.categoryId()));
         }
         Category subcategory = null;
         if (request.subcategoryId() != null) {
@@ -320,6 +328,11 @@ public class TicketService {
                 ticket.setAssignee(userService.getRequiredUser(resolution.assigneeId()));
             }
         });
+        if (ticket.getDepartment() == null && type.getDepartmentId() != null) {
+            // No rule picked one: the type's owning department takes it (the category-only form's built-in type
+            // is owned by General Support).
+            departmentRepository.findById(type.getDepartmentId()).ifPresent(ticket::setDepartment);
+        }
         if (ticket.getDepartment() == null) {
             // Configuration error, not a client error: every ticket must have a
             // department (mandatory), and this means no active routing rule
@@ -772,7 +785,8 @@ public class TicketService {
                     ticket.setResolutionSummary(summary);
                     ticket.setResolvedBy(currentUser);
                     logChange(ticket, currentUser, "resolution", null, code + ": " + summary);
-                } else if (newStatus == TicketStatus.REOPENED) {
+                } else if (newStatus == TicketStatus.REOPENED
+                        || (oldStatus == TicketStatus.RESOLVED && newStatus == TicketStatus.IN_PROGRESS)) {
                     // Prior resolution stays in the activity log; the live fields restart.
                     ticket.setReopenCount(ticket.getReopenCount() + 1);
                     ticket.setResolvedAt(null);
@@ -939,8 +953,10 @@ public class TicketService {
             TicketStatus target = parseStatus(request.status());
             if (target != ticket.getStatus()) {
                 boolean cancelOwn = requester && target == TicketStatus.CANCELLED;
+                // User Review (RESOLVED): the requester accepts (Closed) or sends it back (Work in Progress).
                 boolean afterResolution = requester && ticket.getStatus() == TicketStatus.RESOLVED
-                        && (target == TicketStatus.CLOSED || target == TicketStatus.REOPENED);
+                        && (target == TicketStatus.CLOSED || target == TicketStatus.REOPENED
+                        || target == TicketStatus.IN_PROGRESS);
                 boolean supplyInfo = requester && ticket.getStatus() == TicketStatus.WAITING_CUSTOMER
                         && target == TicketStatus.IN_PROGRESS;
                 if (!(cancelOwn || afterResolution || supplyInfo)) {

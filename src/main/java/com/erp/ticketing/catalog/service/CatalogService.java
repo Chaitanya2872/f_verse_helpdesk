@@ -89,6 +89,25 @@ public class CatalogService {
                 .stream().map(CatalogService::toResponse).toList();
     }
 
+    /** The category-only form's choices: active top-level categories of the built-in default-catalog type. */
+    @Transactional(readOnly = true)
+    public List<CategoryResponse> defaultCategories() {
+        return types.findFirstByDefaultCatalogTrue()
+                .map(type -> categories(type.getId()))
+                .orElse(List.of());
+    }
+
+    /** Ticket Settings → Categories: every category of the default-catalog type, subcategories and inactive ones too. */
+    @Transactional(readOnly = true)
+    public List<CategoryResponse> allDefaultCategories() {
+        return types.findFirstByDefaultCatalogTrue()
+                .map(type -> categories.findByTicketType_Id(type.getId()).stream()
+                        .sorted(java.util.Comparator.comparingInt(Category::getSortOrder).thenComparing(Category::getName))
+                        .map(CatalogService::toResponse)
+                        .toList())
+                .orElse(List.of());
+    }
+
     /** Active subcategories of an active category; empty when it has none. */
     @Transactional(readOnly = true)
     public List<CategoryResponse> subcategories(Long categoryId) {

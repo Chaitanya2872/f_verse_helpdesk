@@ -40,6 +40,12 @@ public class CatalogController {
         return catalog.categories(id);
     }
 
+    /** The category-only ticket form: active top-level categories. */
+    @GetMapping("/categories")
+    public List<CategoryResponse> defaultCategories() {
+        return catalog.defaultCategories();
+    }
+
     @GetMapping("/categories/{id}/subcategories")
     public List<CategoryResponse> subcategories(@PathVariable Long id) {
         return catalog.subcategories(id);

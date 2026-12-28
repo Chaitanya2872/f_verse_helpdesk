@@ -52,6 +52,13 @@ public class TicketType {
     @Column(name = "default_confidentiality", nullable = false, length = 20)
     private Confidentiality defaultConfidentiality = Confidentiality.STANDARD;
 
+    /**
+     * The one built-in type (V32) that owns the categories of the simple, category-only ticket form.
+     * Tickets raised from that form get this type; it is not shown in the UI.
+     */
+    @Column(name = "default_catalog", nullable = false)
+    private boolean defaultCatalog = false;
+
     /** DRAFT and ARCHIVED are hidden from requesters; RETIRED keeps history but takes no new requests. */
     public enum Lifecycle { DRAFT, PUBLISHED, RETIRED, ARCHIVED }
 
